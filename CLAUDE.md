@@ -61,6 +61,9 @@ QA agent builds `tests/sweettest` (it compiles the whole conductor).
 Any change under `dnas/trailmesh/zomes/integrity/`, to `dna.yaml`, integrity dependencies or
 build flags changes the DNA hash (splits the network). Call it out in commits and reports;
 keep DNA changes in separate commits from UI/test changes.
+Formatting counts: `wasm_error!` embeds source line numbers, so running rustfmt on
+`trailmesh_integrity` changes the integrity WASM (verified 2026-12-11). Never run
+`cargo fmt --all`; format other crates with `cargo fmt -p <crate>`.
 
 ## Agent responsibilities and file ownership
 | Agent | Owns |

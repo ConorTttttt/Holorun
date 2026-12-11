@@ -1,18 +1,102 @@
 # TrailMesh — implementation status
 
 Last updated: 2026-12-11 (lead architect). Status words: **Done (verified)** = executed and
-observed; **Done (unverified)** = implemented, not yet executed; **In progress**; **Blocked**;
-**Not started**. Nothing is marked verified without a recorded command and result.
+observed here; **Done (unverified)** = implemented, not executed; **Partial**; **Blocked**;
+**Not started**. Nothing is marked verified without a recorded command and result. Full test
+evidence: `docs/TEST_REPORT.md`.
+
+## How the work was organised
+Agent Teams tooling was not available in this environment, so the six specialists ran as
+parallel background subagents. Each one submitted a plan (`docs/agent-plans/`), which the lead
+reviewed before implementation. The lead owned the contract (`docs/API_CONTRACT.md`,
+`crates/trailmesh_api`), integrity entry/link types, shared TS types and all commits. Several
+agents were interrupted by API rate limits and resumed. QA's final pipeline run and the B1/B2
+fixes were completed by the lead.
 
 ## Phase 0 — audit and preparation
 | Task | Status | Evidence |
 |---|---|---|
 | Inspect existing source | Done (verified) | Lead read domain, repositories, pages |
 | Baseline frontend typecheck/build | Done (verified) | `bun install --frozen-lockfile`; `tsc --noEmit` exit 0; `vite build` OK |
-| Pre-existing failure: `npm install` | Recorded | ERESOLVE: vite 8.4 peerOptional esbuild ^0.27/^0.28 vs root esbuild ^0.25 |
+| Pre-existing failure: `npm install` | Recorded, not fixed | ERESOLVE: vite 8.4 peerOptional esbuild ^0.27/^0.28 vs root esbuild ^0.25. Use bun. |
 | Version compatibility | Done (verified) | crates.io: holochain 0.7.2, hdk 0.7.2, hdi 0.8.2, holochain_cli 0.7.2; npm: @holochain/client 0.21.2 |
-| Holonix/cachix | Blocked | `holochain-ci.cachix.org` not reachable (proxy 403); binaries built from crates.io instead |
-| API contract, architecture, ownership | Done | `docs/API_CONTRACT.md`, `CLAUDE.md` |
+| Holonix/cachix | Blocked → worked around | `holochain-ci.cachix.org` refused by the sandbox proxy; binaries built with `cargo install --locked` from crates.io |
 
-## Outstanding / blockers
-- See sections added by each agent below and `docs/TEST_REPORT.md`.
+## Phase 1 — backend (DNA)
+| Feature | Status | Evidence |
+|---|---|---|
+| Rust workspace, toolchain 1.97.0, reproducible WASM build | Done (verified) | `npm run holochain:build`; WASM byte-identical when built from a path with spaces |
+| DNA + hApp packing | Done (verified) | `npm run holochain:pack` → `workdir/trailmesh.dna`, `trailmesh.happ`; DNA hash `uhC0kdQOWS-tE2XlDF4u7qnOhVezxFkEhi3lYuDCNlcCpLmtYKcCW` (no network seed) |
+| Activities: create/read/update/delete, version history, latest-version rule, stale-update detection, visibility-class replacement | Done (verified) | Sweettest S2, S3, S3b, S13; real-process S2, S3 |
+| Activity validation (bounds, route limits, `hide_map`/`hide_biometrics`, authorship) | Done (verified) | Sweettest `validation` 58/58; integrity unit tests 21/21 |
+| Discovery indexes (day buckets, author index, sharded directories) | Done (verified) | Sweettest S2/S7/S13 feeds; real-process S2/S7 |
+| Profiles + private preferences | Done (verified) | Sweettest S1; real-process S1; browser e2e |
+| Follow/unfollow, following/community/mine feeds | Done (verified) | Sweettest S7; real-process S7 |
+| Kudos (dedupe, remove) and comments | Done (verified) | Sweettest S5, S6; real-process S5, S6; browser e2e |
+| Clubs (create, update, join, leave, directory, member count) | Done (unverified at network level) | Coordinator compiles and passes clippy; no multi-agent club scenario was executed |
+| Followers/club visibility fails closed (`restricted_unavailable`) | Done (verified) | Sweettest S9 |
+| Ownership from action authorship (coordinator + raw integrity writes) | Done (verified) | Sweettest `authorship` S4 14/14 (probe coordinator performs raw writes) |
+| Private entries never served to other agents | Done (verified at API level) | Sweettest S8; real-process S8 API checks. On-disk scan inconclusive: conductor DBs are encrypted |
+| Deletion withdraws discovery links | Done (verified) | Sweettest S13. Previously replicated copies cannot be erased; stated in UI and docs |
+
+## Phase 2 — runtime and infrastructure
+| Feature | Status | Evidence |
+|---|---|---|
+| `npm run holochain:setup` | Done (verified) | Checks toolchain; installs/asserts holochain, hc 0.7.2, kitsune2-bootstrap-srv 0.5.4 |
+| `npm run holochain:dev`: loopback bootstrap/relay + Alice/Bob/Charlie conductors + Vite | Done (verified) | 3 distinct agent keys, same DNA hash, peers discovered; TCP listeners on 127.0.0.1 only |
+| Dev session broker (assigned cap grant, single-use token, Origin/Host checks, grant revocation) | Done (verified) | Broker e2e 26/26 (Agent 1) |
+| No-IPv6 kernel workaround | Done (dev/test only) | `LD_PRELOAD` shim, applied automatically when IPv6 is absent |
+
+## Phase 3 — privacy and security
+| Feature | Status | Evidence |
+|---|---|---|
+| Publication sanitiser + explicit confirmation | Done (verified) | Unit tests; browser e2e uses the publish-confirmation dialog |
+| Outgoing payload guard | Done (verified) | Unit 33 tests; repository payload tests (S11 mock transport) |
+| Privacy zones (masked centre, effective radius, route split) | Done (verified) | Unit tests; real-process S10: closest approach 405–410 m for a 300 m zone |
+| Network vault (per DNA+agent IndexedDB, AES-GCM, PBKDF2 600k, fail closed) | Done (verified, unit) | `networkVault.test.ts` |
+| Production CSP | Done (verified) | Production build visited in headless Chromium: 0 CSP violations (`docs/SECURITY_MODEL.md` §12) |
+| Third-party fonts/tiles | Open | M1/M2 documented residual risks |
+
+## Phase 4 — frontend integration
+| Feature | Status | Evidence |
+|---|---|---|
+| `HolochainFitnessRepository` replaces the stub | Done (verified) | Browser e2e Network Mode 10/10 against real conductors |
+| AppContext, pages, publish/restricted/deletion notices | Done (verified) | tsc clean; browser e2e |
+| Network status in Settings (real agent key, DNA hash, connection state) | Done (verified) | Browser e2e asserts `uhCAk…`/`uhC0k…` from the live conductor |
+| Local Demo Mode | Done (verified after fix) | QA bug B1 (infinite recursion in `syncStatus.ts`) fixed by lead; regression test added; production build renders all pages |
+
+## Phase 5 — QA
+| Suite | Result (executed here, 2026-12-11) |
+|---|---|
+| `npm run holochain:test` (build, pack, probe, Sweettest, real-process) | **exit 0**, all 5 stages PASS |
+| Sweettest: validation / authorship S4 / multi_agent S1–S13 / transport smoke | 58/58, 14/14, 13/13, 3/3 |
+| Real-process multi-agent (3 `holochain` processes, loopback bootstrap/relay) | 8/8 |
+| Browser e2e (real UI, 2 conductors + Local Demo + mobile) | 16/16 |
+| Unit/contract/privacy (vitest) | 110/110 |
+| Integrity unit tests | 21/21 |
+| `tsc --noEmit`, `vite build` | clean |
+| CI workflow | written, not executed |
+
+Details: `docs/TEST_REPORT.md`.
+
+## Known limitations
+- Followers/club sharing is not implemented (fails closed to private). Needs encrypted
+  sharing or private membranes (roadmap).
+- Actions (authorship, timing, entry type) of private entries are public metadata.
+- Deletion cannot erase copies held by other peers.
+- kitsune2 0.5.4's iroh endpoint binds UDP on 0.0.0.0 (no option).
+- Remote map tiles and Google Fonts (M1/M2).
+- The production build has no conductor session broker: it needs a launcher (Holochain
+  Launcher / Kangaroo) to provide app-websocket credentials. Not packaged.
+- The CI workflow was written but not executed (no GitHub runner here).
+- Garmin/device sync is not implemented (not simulated).
+
+## Roadmap
+1. Restricted sharing: per-audience encryption (X25519 sealed boxes per follower) or a
+   private club DNA (cloned cell with membrane proof); remove `restricted_unavailable`.
+2. Packaging: Kangaroo/Launcher webhapp, production session handling, signed releases.
+3. Self-host fonts and offer opt-in or self-hosted map tiles (M1/M2).
+4. Multi-agent club scenarios in Sweettest and real-process suites; run CI on GitHub.
+5. Membrane proofs or rate limits against spam (L7); moderation tooling.
+6. Device import pipelines (FIT/TCX) beyond GPX; real device sync only with vendor APIs.
+7. Cross-device identity and key recovery (owner decision).

@@ -66,7 +66,10 @@ jobs:
           mkdir -p "$(dirname "$HOLOCHAIN_BIN_DIR")"
           ln -sfn "$(dirname "$HOLOCHAIN_BIN_DIR")" "$HOME/.hc-tools"
           npm run holochain:setup
-      - name: cargo fmt
-        run: cargo fmt --all -- --check
+      # trailmesh_integrity is excluded on purpose: wasm_error! embeds source line numbers, so
+      # reformatting it changes the integrity WASM and therefore the DNA hash (verified locally).
+      # Format it only together with a deliberate, announced DNA change.
+      - name: cargo fmt (all crates except trailmesh_integrity)
+        run: cargo fmt --check -p activities -p profiles -p social -p clubs -p trailmesh_api -p trailmesh_sweettest
       - name: build, pack, Sweettest, real-process multi-agent tests
         run: npm run holochain:test
