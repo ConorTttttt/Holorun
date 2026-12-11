@@ -1,7 +1,6 @@
 # CLAUDE.md — TrailMesh (privacy-first, peer-to-peer fitness on Holochain)
 
-This file governs everything under `trailmesh/`. The repository root `CLAUDE.md` governs the
-separate OpenWeb Studio project; do not modify OpenWeb Studio files from TrailMesh work.
+This file governs the whole repository (TrailMesh lives at the repository root).
 
 ## Architecture (one paragraph)
 React/TypeScript UI → `FitnessRepository` interface → `HolochainFitnessRepository`
@@ -21,7 +20,7 @@ Verify APIs against the installed sources (`~/.cargo/registry/src/*/hdk-0.7.2`, 
 `holochain-0.7.2`, `node_modules/@holochain/client`) — never from memory. HDI 0.8 uses
 `TypedAction<…Data>` and `Action { header, data }`; most online examples are obsolete.
 
-## Commands (run inside `trailmesh/`)
+## Commands (run at the repository root)
 ```bash
 bun install --frozen-lockfile     # npm install fails on a pre-existing esbuild peer conflict
 npm run holochain:setup           # check/install toolchain + holochain/hc/bootstrap binaries

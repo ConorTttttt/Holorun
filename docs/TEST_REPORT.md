@@ -11,7 +11,7 @@ loopback bootstrap/relay), *browser* (headless Chrome driving the real UI), *not
 
 ## 1. Summary
 
-| Suite | Category | Command (in `trailmesh/`) | Result |
+| Suite | Category | Command (repository root) | Result |
 |---|---|---|---|
 | Unit / contract / privacy (10 files) | unit | `npx vitest run` | **110/110 PASS** (incl. B1 regression test added by lead) |
 | Sweettest `validation` (58 scenarios) | real-conductor (1 conductor + probe) | see §3 | **58/58 PASS** |

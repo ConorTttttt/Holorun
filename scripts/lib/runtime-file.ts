@@ -21,7 +21,7 @@ export interface RuntimeFile {
   /** PID of the scripts/dev.ts process that owns the network. */
   pid: number;
   runId: string;
-  /** Relative to trailmesh/. */
+  /** Relative to the repository root. */
   runDir: string;
   installedAppId: string;
   roleName: string;

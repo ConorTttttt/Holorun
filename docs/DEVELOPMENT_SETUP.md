@@ -1,7 +1,7 @@
 # TrailMesh development setup
 
 Owner: Agent 1 (infrastructure). Linux first; macOS/Windows notes are at the end and are
-**future work**. All commands run inside `trailmesh/`.
+**future work**. All commands run at the repository root.
 
 ## 1. Prerequisites
 

@@ -10,7 +10,7 @@
 #   integrity WASM -- and therefore the DNA hash -- would depend on the builder's home
 #   directory and checkout location (splitting the network between developers) and would
 #   leak the username into every published DNA. CARGO_HOME is remapped to /cargo and the
-#   checkout (this trailmesh/ directory) to /src.
+#   checkout (the repository root) to /src.
 # - getrandom 0.3 needs an explicit backend on wasm32-unknown-unknown; the HDK provides the
 #   "custom" backend.
 # - CARGO_ENCODED_RUSTFLAGS (0x1f-separated) is used instead of RUSTFLAGS because RUSTFLAGS

@@ -1,21 +1,15 @@
 # TrailMesh CI (QA / Agent 6). Best effort: written and syntax-checked locally but NOT executed
-# in the development environment (no GitHub runner available there). See trailmesh/docs/TEST_REPORT.md.
+# in the development environment (no GitHub runner available there). See docs/TEST_REPORT.md.
 name: trailmesh
 
 on:
   push:
     branches: [main]
-    paths: ["trailmesh/**", ".github/workflows/trailmesh.yml"]
   pull_request:
     branches: [main]
-    paths: ["trailmesh/**", ".github/workflows/trailmesh.yml"]
 
 permissions:
   contents: read
-
-defaults:
-  run:
-    working-directory: trailmesh
 
 jobs:
   typescript:
@@ -46,7 +40,7 @@ jobs:
         with:
           node-version: 22
       - uses: oven-sh/setup-bun@v2
-      # rustup reads trailmesh/rust-toolchain.toml (1.97.0 + wasm32-unknown-unknown).
+      # rustup reads rust-toolchain.toml (1.97.0 + wasm32-unknown-unknown).
       - name: Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: actions/cache@v4
@@ -55,8 +49,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             ${{ github.workspace }}/.hc-tools
-            trailmesh/target
-          key: trailmesh-${{ runner.os }}-${{ hashFiles('trailmesh/Cargo.lock', 'trailmesh/rust-toolchain.toml') }}
+            target
+          key: trailmesh-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: trailmesh-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       # Installs holochain/hc 0.7.2 + kitsune2-bootstrap-srv 0.5.4 into HOLOCHAIN_BIN_DIR's root
