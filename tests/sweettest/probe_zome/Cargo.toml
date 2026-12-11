@@ -1,0 +1,29 @@
+# TEST-ONLY coordinator zome used by the Sweettest suite (QA, Agent 6).
+#
+# It is never part of workdir/trailmesh.dna or the hApp. The Sweettest suite adds it
+# to an in-memory copy of the DnaFile; coordinator zomes do not contribute to the DNA
+# hash, and the tests assert that the probe DNA hash equals the real DNA hash, so the
+# probe runs against exactly the production integrity rules.
+#
+# It exposes raw HDK writes (no coordinator-side checks) so tests can prove that the
+# INTEGRITY zome, not the coordinator, rejects forged updates/deletes/links.
+[package]
+name = "tm_qa_probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Own workspace: this crate is deliberately not a member of the TrailMesh workspace.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+name = "tm_qa_probe"
+
+[dependencies]
+hdk = "=0.7.2"
+serde = { version = "1.0", features = ["derive"] }
+trailmesh_integrity = { path = "../../../dnas/trailmesh/zomes/integrity/trailmesh_integrity" }
+
+[profile.release]
+opt-level = "z"

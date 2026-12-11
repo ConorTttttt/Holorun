@@ -10,6 +10,8 @@ path = "src/lib.rs"
 [dependencies]
 holochain = { version = "=0.7.2", default-features = false, features = ["wasmer-sys-cranelift", "test_utils"] }
 tokio = { version = "1", features = ["full"] }
+# Only used to enable tracing output when RUST_LOG is set (diagnostics).
+holochain_trace = "=0.7.2"
 serde = { workspace = true }
 trailmesh_integrity = { workspace = true }
 trailmesh_api = { workspace = true }

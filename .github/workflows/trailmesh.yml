@@ -1,0 +1,72 @@
+# TrailMesh CI (QA / Agent 6). Best effort: written and syntax-checked locally but NOT executed
+# in the development environment (no GitHub runner available there). See trailmesh/docs/TEST_REPORT.md.
+name: trailmesh
+
+on:
+  push:
+    branches: [main]
+    paths: ["trailmesh/**", ".github/workflows/trailmesh.yml"]
+  pull_request:
+    branches: [main]
+    paths: ["trailmesh/**", ".github/workflows/trailmesh.yml"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: trailmesh
+
+jobs:
+  typescript:
+    name: typecheck + unit/contract/privacy tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: npm run lint
+      - run: npm run test:unit
+      - run: npm run build
+
+  holochain:
+    name: zomes + Sweettest + real-process multi-agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      CARGO_BUILD_JOBS: "3"
+      HOLOCHAIN_BIN_DIR: ${{ github.workspace }}/.hc-tools/bin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+      # rustup reads trailmesh/rust-toolchain.toml (1.97.0 + wasm32-unknown-unknown).
+      - name: Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ github.workspace }}/.hc-tools
+            trailmesh/target
+          key: trailmesh-${{ runner.os }}-${{ hashFiles('trailmesh/Cargo.lock', 'trailmesh/rust-toolchain.toml') }}
+          restore-keys: trailmesh-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+      # Installs holochain/hc 0.7.2 + kitsune2-bootstrap-srv 0.5.4 into HOLOCHAIN_BIN_DIR's root
+      # (cargo install --locked; cached above). Never uses public bootstrap/relay servers.
+      - name: Holochain binaries
+        run: |
+          mkdir -p "$(dirname "$HOLOCHAIN_BIN_DIR")"
+          ln -sfn "$(dirname "$HOLOCHAIN_BIN_DIR")" "$HOME/.hc-tools"
+          npm run holochain:setup
+      - name: cargo fmt
+        run: cargo fmt --all -- --check
+      - name: build, pack, Sweettest, real-process multi-agent tests
+        run: npm run holochain:test
