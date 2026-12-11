@@ -6,3 +6,12 @@ coverage/
 *.log
 .env*
 !.env.example
+# Holochain build outputs and local runtime state (never commit)
+target/
+workdir/
+.dev/
+.hc-tools/
+*.dna
+*.happ
+*.webhapp
+test-results/

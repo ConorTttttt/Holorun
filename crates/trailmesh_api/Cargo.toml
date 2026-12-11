@@ -1,0 +1,13 @@
+[package]
+name = "trailmesh_api"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Zome-call input/output DTOs shared by every coordinator zome and the Sweettest
+# suite. Kept OUT of the integrity crate so API changes never change the DNA hash.
+[dependencies]
+hdi = { workspace = true }
+serde = { workspace = true }
+holochain_serialized_bytes = { workspace = true }
+trailmesh_integrity = { workspace = true }

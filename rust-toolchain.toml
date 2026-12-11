@@ -1,0 +1,6 @@
+# Pinned so zome WASM (and therefore the DNA hash) is reproducible across developers.
+[toolchain]
+channel = "1.97.0"
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"
+components = ["rustfmt", "clippy"]

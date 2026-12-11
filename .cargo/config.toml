@@ -1,0 +1,5 @@
+# getrandom 0.3 needs an explicit backend on wasm32-unknown-unknown; the HDK
+# provides a "custom" backend. scripts/build-zomes.sh sets the same cfg plus
+# path remapping through CARGO_ENCODED_RUSTFLAGS (which overrides this file).
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg", 'getrandom_backend="custom"']

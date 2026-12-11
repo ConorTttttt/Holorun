@@ -112,6 +112,13 @@ export interface ActivityEntry {
   clubId?: string;
   /** Simplified [lng, lat] polyline safe for sharing / previews */
   publicRoutePoints?: Array<[number, number]>;
+  /**
+   * Disconnected [lng, lat] route segments (v0.3). Privacy-zone masking splits the
+   * route here so a removed section is never bridged by a connecting line.
+   * When present, renderers must draw segments separately and prefer this over
+   * `publicRoutePoints`.
+   */
+  publicRouteSegments?: Array<Array<[number, number]>>;
   /** Compact elevation samples (metres) for feed SVG sparklines */
   elevationProfile?: number[];
   syncState: SyncState;
@@ -123,7 +130,15 @@ export interface ActivityEntry {
   hideBiometrics?: boolean;
   /** Granular sharing switch: hide route map completely from shared views (totals only) */
   hideMap?: boolean;
+  /**
+   * Holochain Network Mode only (v0.3): how this record is actually stored.
+   * `restricted_unavailable` = followers/club requested but restricted sharing is
+   * not implemented, so the record is kept private (fail closed).
+   */
+  sharingStatus?: SharingStatus;
 }
+
+export type SharingStatus = 'published' | 'private' | 'restricted_unavailable';
 
 /**
  * Local-only raw telemetry store keyed by `originalActionHash`.
@@ -226,20 +241,83 @@ export interface ClubEntry {
   location: string;
   sport: ActivityType;
   memberCount: number;
+  /** v0.3: whether the current agent is a member (derived, never stored). */
+  isMember?: boolean;
   dnaRoleName?: string;
   networkSeed?: string;
+}
+
+/** v0.3: fields a user may set when creating/updating a club. */
+export interface ClubInput {
+  name: string;
+  description: string;
+  location: string;
+  sport: ActivityType;
 }
 
 export type GetStrategy = 'local' | 'network';
 export type BackendMode = 'local_demo' | 'holochain_network';
 
+export type RuntimeConnectionState =
+  | 'idle'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'disconnected'
+  | 'error';
+
+/** Typed, user-safe error codes (never raw conductor strings). */
+export type NetworkErrorCode =
+  | 'SESSION_ENDPOINT_UNREACHABLE'
+  | 'SESSION_REJECTED'
+  | 'APP_NOT_INSTALLED'
+  | 'AUTHENTICATION_FAILED'
+  | 'INVALID_CONFIGURATION'
+  | 'CONNECTION_TIMEOUT'
+  | 'CONNECTION_LOST'
+  | 'INCOMPATIBLE_APP'
+  | 'NOT_CONNECTED'
+  | 'NOT_FOUND'
+  | 'NOT_AUTHOR'
+  | 'STALE_UPDATE'
+  | 'CONFIRMATION_REQUIRED'
+  | 'INVALID_INPUT'
+  | 'VALIDATION_FAILED'
+  | 'SELF_FOLLOW'
+  | 'TARGET_NOT_PUBLIC'
+  | 'LIMIT_EXCEEDED'
+  | 'UNSUPPORTED_OPERATION'
+  | 'VAULT_LOCKED'
+  | 'CONDUCTOR_ERROR';
+
 export interface NetworkStatus {
   mode: BackendMode;
   connected: boolean;
+  /** Local runtime session endpoint (Network Mode) or demo placeholder. */
   conductorUrl: string;
   agentPubKey?: AgentPubKeyB64;
   localDemoId: string;
   lastError?: string;
+  // ---- v0.3 genuine runtime details (Network Mode only; never fabricated) ----
+  connectionState?: RuntimeConnectionState;
+  lastErrorCode?: NetworkErrorCode;
+  /** App WebSocket URL issued by the local runtime for this session. */
+  appWebsocketUrl?: string;
+  installedAppId?: string;
+  roleName?: string;
+  dnaHash?: string;
+  /** Development identity label chosen at the local runtime (e.g. alice). */
+  runtimeAgentLabel?: string;
+  /** Whether every zome function this UI needs is present and callable. */
+  appCompatible?: boolean;
+  lastConnectedAt?: number;
+  /** Last time a zome call or signal succeeded (local conductor activity). */
+  lastActivityAt?: number;
+  /**
+   * Peer-to-peer observation, only when measurable: number of OTHER agents whose
+   * records this conductor has actually retrieved this session. Not a peer count.
+   */
+  observedRemoteAuthors?: number;
 }
 
 export interface ActivityFilter {
@@ -276,7 +354,8 @@ export type RepositoryEventType =
   | 'privacy_zones_changed'
   | 'vault_changed'
   | 'demo_reset'
-  | 'network_changed';
+  | 'network_changed'
+  | 'clubs_changed';
 
 export interface RepositoryEvent {
   type: RepositoryEventType;

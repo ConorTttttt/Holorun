@@ -1,0 +1,15 @@
+[package]
+name = "trailmesh_sweettest"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+holochain = { version = "=0.7.2", default-features = false, features = ["wasmer-sys-cranelift", "test_utils"] }
+tokio = { version = "1", features = ["full"] }
+serde = { workspace = true }
+trailmesh_integrity = { workspace = true }
+trailmesh_api = { workspace = true }

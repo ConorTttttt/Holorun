@@ -5,6 +5,7 @@ import type {
   AgentPubKeyB64,
   AthleteProfileEntry,
   ClubEntry,
+  ClubInput,
   CommentRecord,
   DemoHubMetadata,
   FeedItem,
@@ -19,9 +20,23 @@ import type {
 } from '../domain/types';
 
 /**
+ * v0.3: explicit publication confirmation. In Network Mode, saving an activity with
+ * visibility 'public' requires `confirmPublic: true`, set only after the user has
+ * confirmed the publication dialog; otherwise the call fails with CONFIRMATION_REQUIRED.
+ */
+export interface PublishOptions {
+  confirmPublic?: boolean;
+}
+
+/**
  * Storage- and network-agnostic repository contract.
  * UI components depend exclusively on this interface so Local Demo Mode (IndexedDB)
- * and Holochain Network Mode (@holochain/client 0.21.0) remain cleanly decoupled.
+ * and Holochain Network Mode (@holochain/client 0.21.2) remain cleanly decoupled.
+ *
+ * Network Mode semantics (v0.3, see docs/API_CONTRACT.md):
+ * - `createActivity`/`updateActivity` with visibility 'public' publish a sanitised summary
+ *   only after explicit confirmation by the caller (UI); followers/club fail closed (private).
+ * - `privateData` (raw telemetry) is stored only in the device-local Personal Data Vault.
  */
 export interface FitnessRepository {
   getCurrentAgent(): Promise<AgentPubKeyB64>;
@@ -34,6 +49,7 @@ export interface FitnessRepository {
   createActivity(
     entry: ActivityEntry,
     privateData?: PrivateActivityData,
+    options?: PublishOptions,
   ): Promise<HolochainRecord<ActivityEntry>>;
   getActivity(
     originalActionHash: ActionHashB64,
@@ -51,6 +67,7 @@ export interface FitnessRepository {
   updateActivity(
     originalActionHash: ActionHashB64,
     patch: Partial<ActivityEntry>,
+    options?: PublishOptions,
   ): Promise<HolochainRecord<ActivityEntry>>;
   deleteActivity(originalActionHash: ActionHashB64): Promise<void>;
   deletePrivateActivityData(originalActionHash: ActionHashB64): Promise<void>;
@@ -64,6 +81,21 @@ export interface FitnessRepository {
 
   listProfiles(): Promise<Array<HolochainRecord<AthleteProfileEntry>>>;
   listClubs(): Promise<Array<HolochainRecord<ClubEntry>>>;
+
+  // ---- v0.3 extensions (both repositories implement these) ----
+  /** Every stored version of an activity, oldest first. */
+  getActivityHistory(originalActionHash: ActionHashB64): Promise<Array<HolochainRecord<ActivityEntry>>>;
+  listFollowers(agent: AgentPubKeyB64): Promise<AgentPubKeyB64[]>;
+  /** Only the comment author may delete; deletion does not erase replicated copies. */
+  deleteComment(commentHash: ActionHashB64): Promise<void>;
+  createClub(input: ClubInput): Promise<HolochainRecord<ClubEntry>>;
+  joinClub(clubHash: ActionHashB64): Promise<HolochainRecord<ClubEntry>>;
+  leaveClub(clubHash: ActionHashB64): Promise<HolochainRecord<ClubEntry>>;
+  /**
+   * Resolves an identity that was replaced by a visibility-class change
+   * (public <-> non-public) to its successor, or returns the input unchanged.
+   */
+  resolveActivityIdentity(originalActionHash: ActionHashB64): Promise<ActionHashB64>;
   getNetworkStatus(): Promise<NetworkStatus>;
   subscribe(listener: (event: RepositoryEvent) => void): () => void;
   resetDemoData(): Promise<void>;
