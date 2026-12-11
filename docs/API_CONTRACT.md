@@ -76,6 +76,14 @@ privacy-zone coordinates, vault salts/keys/passphrases.
 `ActivityIndexTag` = 10 bytes `[1][activity_type code 1..9][started_at µs i64 BE]`
 (`types.rs`). It allows sport/date filtering from links alone.
 
+Validation of activity index links (v1.1): the tag must decode; the agent link base must be
+the link author; the day-bucket base must equal `activity_day_bucket_hash(tag.started_at)`;
+the target must be a `PublicActivity` **Create** authored by the link author (action metadata
+only). The tag is **not** compared with entry content, because re-indexing after an update
+(new `started_at`/`activity_type`) targets the original Create whose entry holds the old values.
+Readers therefore verify each resolved record against its tag (public, same author, tag equals
+the latest `activity_type`/`started_at`) and skip stale index entries.
+
 No link ever points at, or is based on, a **private** entry.
 
 ## 5. Record identity and version resolution
@@ -122,9 +130,9 @@ All functions return `ExternResult<T>`. "Bounded" limits are enforced server-sid
 |---|---|---|---|
 | `create_activity` | `CreateActivityInput` | `ActivityRecord` | validates summary; public → entry + `AgentToPublicActivities` + `ActivityDayBucket` |
 | `get_activity` | `GetActivityInput` | `Option<ActivityRecord>` | own private records from source chain; public via `get_details` with strategy |
-| `get_activity_history` | `ActionHash` (original) | `Vec<ActivityRecord>` | every version, oldest first |
+| `get_activity_history` | `ActionHash` (original) | `Vec<ActivityRecord>` | every version, oldest first; `[]` for unknown, deleted, or others' private records |
 | `update_activity` | `UpdateActivityInput` | `UpdateActivityOutput` | author only; stale check; class change = replace |
-| `delete_activity` | `ActionHash` (original) | `()` | author only; deletes entry and its index links |
+| `delete_activity` | `ActionHash` (original) | `()` | author only (`NOT_AUTHOR`; unknown → `NOT_FOUND`); deletes entry and its index links; deleting an already-deleted record is a no-op |
 | `list_my_activities` | `ListMyActivitiesInput` | `Vec<ActivityRecord>` | source-chain query (public + private), newest `started_at` first |
 | `list_activities_by_author` | `ListByAuthorInput` | `Vec<ActivityRecord>` | public only, via `AgentToPublicActivities` |
 | `list_recent_public_activities` | `DiscoveryInput` | `ActivityPage` | walks day buckets backwards, max 60 days, limit ≤ 100 |
@@ -194,10 +202,16 @@ The frontend turns these into `RepositoryEvent`s. No remote signals in v1.
 
 - Discovery: day buckets keyed by `started_at`; `list_recent_public_activities` scans at most
   `max_days` (≤ 60) buckets backwards from `before`, returns ≤ `limit` (≤ 100) items sorted by
-  `started_at` desc, and `next_before` to continue.
+  `started_at` desc, and `next_before` to continue: the `started_at` of the last examined
+  candidate when the call stopped early (limit or resolution budget of 2×limit+20), otherwise
+  00:00 UTC of the oldest scanned day; `None` only at the Unix epoch. Clients stop paging on
+  their own (e.g. after N consecutive empty pages or a date horizon). Known limitation: items
+  sharing the exact `started_at` microsecond of the page boundary can be skipped.
 - Author lists: links filtered by tag (`before`, `activity_type`) before any entry fetch.
 - Directory reads (profiles, clubs): 16 shards, hard limit ≤ 200.
 
 ## Changelog
 
 - v1 (2026-12-11): initial contract.
+- v1.1 (2026-12-11): index-link tag validation rule (§4), `next_before` semantics (§10),
+  activity edge behaviour (§7). No wire-format change.

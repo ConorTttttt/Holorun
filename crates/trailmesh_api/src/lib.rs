@@ -154,7 +154,8 @@ pub struct DiscoveryInput {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ActivityPage {
     pub items: Vec<ActivityRecord>,
-    /// Pass as `before` to continue; None when the scan window is exhausted.
+    /// Pass as `before` to continue (see API_CONTRACT §10). Almost always `Some`;
+    /// clients decide when to stop paging. `None` only at the Unix epoch.
     pub next_before: Option<Timestamp>,
 }
 
