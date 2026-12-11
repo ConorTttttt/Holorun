@@ -79,6 +79,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     openImportModal,
     currentProfile,
     backendMode,
+    networkStatus,
     toastMessage,
   } = useApp();
 
@@ -151,7 +152,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   (backendMode === 'holochain_network' ? 'Network Offline' : 'Loading...')}
               </div>
               <div className="text-xs text-[#64748B] dark:text-[#94A3B8] truncate">
-                {backendMode === 'local_demo' ? 'Profile & Settings' : 'Conductor Offline'}
+                {backendMode === 'local_demo'
+                  ? 'Profile & Settings'
+                  : networkStatus?.connected
+                    ? 'Conductor connected'
+                    : 'Conductor Offline'}
               </div>
             </div>
             <Settings className="h-4 w-4 text-[#64748B] dark:text-[#94A3B8] shrink-0" aria-hidden="true" />

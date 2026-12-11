@@ -12,7 +12,7 @@ export function getEntrySyncStatus(
   backendMode: BackendMode,
 ): HonestSyncStatus {
   if (backendMode !== 'holochain_network') {
-    return getEntrySyncStatus(entry, backendMode);
+    return getHonestSyncStatus(entry.visibility, backendMode);
   }
   const status = entry.sharingStatus ?? expectedSharingStatus(entry.visibility);
   if (status === 'published') {
