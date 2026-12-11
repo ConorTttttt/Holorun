@@ -19,12 +19,51 @@ function trailmeshDevSession(command: 'build' | 'serve'): PluginOption {
   return trailmeshSessionPlugin({runtimeFile});
 }
 
+/**
+ * Content-Security-Policy for production builds (security review finding M3). Injected only
+ * at build time: Vite's dev server relies on inline HMR scripts that a strict CSP would block.
+ * External origins are exactly the ones the UI already uses (map tiles, Google Fonts — see
+ * docs/SECURITY_MODEL.md §12 M1/M2); conductor app websockets are loopback-only.
+ */
+const PRODUCTION_CSP = [
+  "default-src 'self'",
+  // 'wasm-unsafe-eval' permits WebAssembly compilation only (libsodium in @holochain/client),
+  // not JavaScript eval.
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com",
+  "img-src 'self' data: blob: https:",
+  "connect-src 'self' ws://127.0.0.1:* ws://localhost:* https://tiles.openfreemap.org",
+  "worker-src 'self' blob:",
+  "child-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+].join('; ');
+
+function productionCsp(): PluginOption {
+  return {
+    name: 'trailmesh-production-csp',
+    apply: 'build',
+    transformIndexHtml() {
+      return [
+        {
+          tag: 'meta',
+          attrs: {'http-equiv': 'Content-Security-Policy', content: PRODUCTION_CSP},
+          injectTo: 'head-prepend',
+        },
+      ];
+    },
+  };
+}
+
 export default defineConfig(({command}) => {
   return {
     plugins: [
       react(),
       tailwindcss(),
       trailmeshDevSession(command),
+      productionCsp(),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

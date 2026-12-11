@@ -266,3 +266,17 @@ explicit relay URL; Network repository runs `buildPublicationPayload` and
 
 Incomplete at review time: Agent 1 and Agent 5 were still working; findings above reflect
 files as they existed on 2026-12-11 and should be re-checked after their final commits.
+
+### Resolution status (lead, after integration and QA)
+| ID | Status | Evidence |
+|---|---|---|
+| M1 | **Open** | Remote tiles remain; zone-picker notice only. Roadmap: self-hosted or opt-in tiles. |
+| M2 | **Open** | Google Fonts still loaded; CSP restricts fonts to that origin. Roadmap: self-host. |
+| M3 | **Fixed for production builds** | `vite.config.ts` `productionCsp()` injects a CSP meta at build time: `script-src 'self' 'wasm-unsafe-eval'` (WASM only, for libsodium in `@holochain/client`; no JS eval), `connect-src 'self' ws://127.0.0.1:* ws://localhost:* https://tiles.openfreemap.org`, `object-src 'none'`, `base-uri 'none'`. Verified: production build served by `vite preview`, headless Chromium visited Home, Activities, Explore, Clubs, Training, Data Vault and an activity detail map: 0 CSP violations, 0 page errors. Not applied to the Vite dev server (inline HMR scripts). |
+| M4 | Fixed by Agent 5 | `AthleteAvatar.tsx`: in Network Mode (or outside the provider) remote avatar URLs are never loaded; initials are shown. Local Demo loads only `https:` URLs. |
+| L1, L2, L4, L5, L6 | Fixed by Agent 5 | Frontend integration commit. |
+| L3 | Fixed by Agent 1 | One live grant per agent; superseded grants deleted (verified in broker e2e). |
+| L7 | Accepted for v1 | Documented. |
+| I2 | Fixed | `npm run dev` binds 127.0.0.1. |
+| I4 | Fixed | `@google/genai`, `express`, `@types/express` removed. |
+
