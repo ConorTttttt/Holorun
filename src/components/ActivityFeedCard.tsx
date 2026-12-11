@@ -16,7 +16,6 @@ import {
   formatPaceOrSpeed,
   formatRelativeDate,
   getActivityTypeLabel,
-  getHonestSyncStatus,
   isPaceSport,
 } from '../domain/analytics';
 import type {
@@ -27,6 +26,8 @@ import type {
   HolochainRecord,
 } from '../domain/types';
 import { useApp } from '../repositories/AppContext';
+import { getEntrySyncStatus } from './syncStatus';
+import { userSafeMessage } from '../holochain/errors';
 import { AthleteAvatar } from './AthleteAvatar';
 import { RoutePolylineSvg } from './RoutePolylineSvg';
 import { SportIcon } from './SportIcon';
@@ -60,8 +61,10 @@ export function ActivityFeedCard({
   const [submittingComment, setSubmittingComment] = useState(false);
 
   const authorName = authorProfile?.entry.displayName ?? 'TrailMesh Athlete';
-  const syncStatus = getHonestSyncStatus(entry.visibility, backendMode);
+  const syncStatus = getEntrySyncStatus(entry, backendMode);
   const mapHiddenInFeed = !isOwnActivity && Boolean(entry.hideMap);
+  // Kudos and comments attach to PUBLIC records only (they are public links/entries).
+  const socialAvailable = backendMode === 'local_demo' || entry.sharingStatus === 'published';
 
   useEffect(() => {
     if (!commentsOpen) return;
@@ -94,7 +97,7 @@ export function ActivityFeedCard({
       setCommentBody('');
       showToast('Comment posted.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to add comment.');
+      showToast(userSafeMessage(err, 'Unable to add comment.'));
     } finally {
       setSubmittingComment(false);
     }
@@ -114,6 +117,8 @@ export function ActivityFeedCard({
 
   return (
     <article
+      data-testid="feed-card"
+      data-activity-hash={meta.originalActionHash}
       tabIndex={0}
       role="link"
       aria-label={`Open ${entry.title} by ${authorName}`}
@@ -254,6 +259,7 @@ export function ActivityFeedCard({
         <div className="mt-4">
           <RoutePolylineSvg
             points={entry.publicRoutePoints}
+            segments={entry.publicRouteSegments}
             elevationProfile={entry.elevationProfile}
             hiddenByPrivacy={mapHiddenInFeed}
             height={152}
@@ -272,6 +278,9 @@ export function ActivityFeedCard({
               ev.stopPropagation();
               void onToggleKudos(item);
             }}
+            disabled={!socialAvailable}
+            title={socialAvailable ? undefined : 'Kudos are only available on published (public) activities'}
+            data-testid="kudos-button"
             aria-pressed={hasGivenKudos}
             aria-label={`Give kudos to ${entry.title} (${kudos.length})`}
             className={`inline-flex items-center gap-1.5 min-h-[36px] rounded-xl border px-3 py-1.5 text-xs font-medium tabular-nums transition-colors cursor-pointer ${
@@ -294,6 +303,9 @@ export function ActivityFeedCard({
               ev.stopPropagation();
               setCommentsOpen((prev) => !prev);
             }}
+            disabled={!socialAvailable}
+            title={socialAvailable ? undefined : 'Comments are only available on published (public) activities'}
+            data-testid="comments-toggle"
             aria-expanded={commentsOpen}
             aria-label={`Toggle comments for ${entry.title} (${commentCount})`}
             className={`inline-flex items-center gap-1.5 min-h-[36px] rounded-xl border px-3 py-1.5 text-xs font-medium tabular-nums transition-colors cursor-pointer ${
@@ -356,7 +368,7 @@ export function ActivityFeedCard({
             </ul>
           )}
 
-          <form onSubmit={handleAddComment} className="flex items-center gap-2">
+          <form onSubmit={handleAddComment} data-testid="comment-form" className="flex items-center gap-2">
             <input
               type="text"
               value={commentBody}

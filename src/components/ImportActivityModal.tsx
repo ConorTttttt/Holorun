@@ -28,7 +28,7 @@ import {
   parseGpxString,
   type ParsedImportActivity,
 } from '../domain/importers';
-import { applyPrivacyZones } from '../domain/privacyZones';
+import { maskRouteToSegments } from '../domain/privacyZones';
 import {
   ALL_ACTIVITY_TYPES,
   ALL_VISIBILITIES,
@@ -41,14 +41,19 @@ import {
 } from '../domain/types';
 import { VaultLockedError } from '../domain/vaultCrypto';
 import { useApp } from '../repositories/AppContext';
+import { PublishConfirmDialog } from './PublishConfirmDialog';
+import { requiredVisibilityDialog } from './visibilityDialog';
+import { RestrictedSharingNotice } from './RestrictedSharingNotice';
+import { isTrailMeshNetworkError, userSafeMessage } from '../holochain/errors';
 import { GarminSyncStatusCard } from './GarminSyncStatusCard';
 
 function ImportRoutePreviewSvg({
   rawTrack,
-  publicPoints,
+  publicSegments,
 }: {
   rawTrack: GPSPoint[];
-  publicPoints: Array<[number, number]>;
+  /** Masked public route; each segment is drawn separately (never joined across a gap). */
+  publicSegments: Array<Array<[number, number]>>;
 }) {
   const layout = useMemo(() => {
     if (rawTrack.length < 2) return null;
@@ -80,18 +85,22 @@ function ImportRoutePreviewSvg({
     ];
 
     const rawProjected = rawTrack.map((pt) => project(pt.lng, pt.lat));
-    const publicProjected = publicPoints.map(([lng, lat]) => project(lng, lat));
+    const segmentsProjected = publicSegments
+      .filter((seg) => seg.length >= 2)
+      .map((seg) => seg.map(([lng, lat]) => project(lng, lat)));
+    const firstSeg = segmentsProjected[0];
+    const lastSeg = segmentsProjected[segmentsProjected.length - 1];
 
     return {
       width,
       height,
       rawPath: rawProjected.map(([x, y]) => `${x},${y}`).join(' '),
-      publicPath: publicProjected.map(([x, y]) => `${x},${y}`).join(' '),
+      publicPaths: segmentsProjected.map((seg) => seg.map(([x, y]) => `${x},${y}`).join(' ')),
       rawStart: rawProjected[0],
-      publicStart: publicProjected[0] ?? null,
-      publicEnd: publicProjected[publicProjected.length - 1] ?? null,
+      publicStart: firstSeg ? firstSeg[0] : null,
+      publicEnd: lastSeg ? lastSeg[lastSeg.length - 1] : null,
     };
-  }, [rawTrack, publicPoints]);
+  }, [rawTrack, publicSegments]);
 
   if (!layout) {
     return (
@@ -121,16 +130,17 @@ function ImportRoutePreviewSvg({
           points={layout.rawPath}
         />
         {/* Shareable public polyline */}
-        {layout.publicPath && (
+        {layout.publicPaths.map((path, idx) => (
           <polyline
+            key={idx}
             fill="none"
             stroke="#FF6B35"
             strokeWidth="3"
             strokeLinecap="round"
             strokeLinejoin="round"
-            points={layout.publicPath}
+            points={path}
           />
-        )}
+        ))}
         <circle cx={layout.rawStart[0]} cy={layout.rawStart[1]} r="4" fill="#64748B" />
         {layout.publicStart && (
           <circle cx={layout.publicStart[0]} cy={layout.publicStart[1]} r="4.5" fill="#2DD4BF" />
@@ -162,6 +172,7 @@ export function ImportActivityModal() {
     closeImportModal,
     repository,
     backendMode,
+    isRepositoryReady,
     unit,
     activeDemoHub,
     openActivityDetail,
@@ -186,6 +197,12 @@ export function ImportActivityModal() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [vaultIsLocked, setVaultIsLocked] = useState(false);
+  const [zonesUnavailable, setZonesUnavailable] = useState(false);
+  const [pendingSave, setPendingSave] = useState<{
+    entry: ActivityEntry;
+    privateData?: PrivateActivityData;
+  } | null>(null);
+  const isNetwork = backendMode === 'holochain_network';
 
   useEffect(() => {
     if (!importModalOpen) return;
@@ -196,15 +213,22 @@ export function ImportActivityModal() {
     setParsed(null);
     setApplyZones(true);
 
-    if (backendMode === 'local_demo') {
+    setZonesUnavailable(false);
+    setPendingSave(null);
+
+    if (isRepositoryReady) {
       void repository
         .listPrivacyZones()
         .then((zones) => setPrivacyZones(zones))
-        .catch(() => setPrivacyZones([]));
+        .catch(() => {
+          // Locked vault: zones unknown. The repository fails closed for public routes.
+          setPrivacyZones([]);
+          setZonesUnavailable(true);
+        });
     } else {
       setPrivacyZones([]);
     }
-  }, [importModalOpen, backendMode, repository]);
+  }, [importModalOpen, isRepositoryReady, repository]);
 
   const applyParsedResult = (result: ParsedImportActivity) => {
     setParsed(result);
@@ -269,19 +293,37 @@ export function ImportActivityModal() {
     if (!parsed || parsed.rawGpsTrack.length < 2) {
       return {
         publicRoutePoints: [] as Array<[number, number]>,
+        publicRouteSegments: [] as Array<Array<[number, number]>>,
         maskedPointCount: 0,
         privacyZoneApplied: false,
+        retainedPoints: [] as GPSPoint[],
       };
     }
-    if (applyZones && enabledZones.length > 0) {
-      return applyPrivacyZones(parsed.rawGpsTrack, enabledZones, 96);
+    if ((applyZones || isNetwork) && enabledZones.length > 0) {
+      const masked = maskRouteToSegments(parsed.rawGpsTrack, enabledZones, { maxTotalPoints: 96 });
+      // Legacy single polyline = longest segment only, so it never bridges a masked gap.
+      let longest: Array<[number, number]> = [];
+      for (const seg of masked.segments) {
+        if (seg.length > longest.length) longest = seg;
+      }
+      return {
+        publicRoutePoints: longest,
+        publicRouteSegments: masked.segments,
+        maskedPointCount: masked.maskedPointCount,
+        privacyZoneApplied: masked.privacyZoneApplied,
+        // Retained (unmasked) points only: derive public fields such as the sparkline from these.
+        retainedPoints: masked.retainedPoints,
+      };
     }
+    const simplified = simplifyRouteToPublicPolyline(parsed.rawGpsTrack, 96, false);
     return {
-      publicRoutePoints: simplifyRouteToPublicPolyline(parsed.rawGpsTrack, 96, false),
+      publicRoutePoints: simplified,
+      publicRouteSegments: simplified.length >= 2 ? [simplified] : [],
       maskedPointCount: 0,
       privacyZoneApplied: false,
+      retainedPoints: parsed.rawGpsTrack,
     };
-  }, [parsed, applyZones, enabledZones]);
+  }, [parsed, applyZones, isNetwork, enabledZones]);
 
   const handleSaveImport = async (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -302,9 +344,14 @@ export function ImportActivityModal() {
           ? maskPreview.publicRoutePoints
           : undefined;
 
+      // Security review L2: the public sparkline comes from retained (masked) points only.
       const elevationProfile =
-        parsed.rawGpsTrack.length >= 2
-          ? computeElevationSparkline(parsed.rawGpsTrack, 24)
+        maskPreview.retainedPoints.length >= 2
+          ? computeElevationSparkline(maskPreview.retainedPoints, 24)
+          : undefined;
+      const publicRouteSegments =
+        publicRoutePoints && maskPreview.publicRouteSegments.length > 0
+          ? maskPreview.publicRouteSegments
           : undefined;
 
       const entry: ActivityEntry = {
@@ -324,6 +371,7 @@ export function ImportActivityModal() {
         sourceDevice: parsed.sourceDevice,
         visibility,
         publicRoutePoints,
+        publicRouteSegments,
         elevationProfile: elevationProfile && elevationProfile.length >= 2 ? elevationProfile : undefined,
         syncState: isPrivate ? 'local_private' : 'published_dht',
       };
@@ -339,18 +387,60 @@ export function ImportActivityModal() {
             }
           : undefined;
 
-      const created = await repository.createActivity(entry, privateData);
-      showToast(`Imported ${parsed.originalFileName} into your local vault.`);
-      closeImportModal();
-      openActivityDetail(created.meta.originalActionHash);
-    } catch (err) {
-      if (err instanceof VaultLockedError) {
-        setVaultIsLocked(true);
-        setSaveError(err.message);
-      } else {
-        setSaveError(err instanceof Error ? err.message : 'Unable to save imported activity.');
+      if (requiredVisibilityDialog(backendMode, null, visibility)) {
+        setPendingSave({ entry, privateData });
+        return;
       }
+      await commitImport(entry, privateData, false);
+    } catch (err) {
+      handleSaveError(err);
     } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveError = (err: unknown) => {
+    if (err instanceof VaultLockedError || (isTrailMeshNetworkError(err) && err.code === 'VAULT_LOCKED')) {
+      setVaultIsLocked(true);
+      setSaveError(userSafeMessage(err, 'Your Personal Data Vault is locked.'));
+    } else {
+      setSaveError(userSafeMessage(err, 'Unable to save imported activity.'));
+    }
+  };
+
+  const commitImport = async (
+    entry: ActivityEntry,
+    privateData: PrivateActivityData | undefined,
+    confirmed: boolean,
+  ) => {
+    const created = await repository.createActivity(entry, privateData, {
+      confirmPublic: confirmed && entry.visibility === 'public',
+    });
+    if (isNetwork) {
+      showToast(
+        entry.visibility === 'public'
+          ? `Imported ${parsed?.originalFileName ?? 'activity'}: sanitised summary published; raw track kept in your vault.`
+          : entry.visibility === 'private'
+            ? `Imported ${parsed?.originalFileName ?? 'activity'} as a private activity.`
+            : 'Restricted sharing is not available yet — imported as a private activity.',
+      );
+    } else {
+      showToast(`Imported ${parsed?.originalFileName ?? 'activity'} into your local vault.`);
+    }
+    closeImportModal();
+    openActivityDetail(created.meta.originalActionHash);
+  };
+
+  const confirmPendingImport = async () => {
+    if (!pendingSave) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await commitImport(pendingSave.entry, pendingSave.privateData, true);
+    } catch (err) {
+      handleSaveError(err);
+    } finally {
+      setPendingSave(null);
       setSaving(false);
     }
   };
@@ -374,6 +464,15 @@ export function ImportActivityModal() {
       aria-modal="true"
       aria-labelledby="import-modal-title"
     >
+      <PublishConfirmDialog
+        open={pendingSave !== null}
+        kind="publish"
+        entry={pendingSave?.entry ?? null}
+        privateData={pendingSave?.privateData}
+        busy={saving}
+        onConfirm={() => void confirmPendingImport()}
+        onCancel={() => setPendingSave(null)}
+      />
       <div className="w-full max-w-2xl rounded-2xl border border-[#CBD5E1] dark:border-[#25313D] bg-white dark:bg-[#141C24] shadow-2xl my-auto overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#E2E8F0] dark:border-[#25313D] px-6 py-4">
@@ -432,9 +531,18 @@ export function ImportActivityModal() {
             />
           ) : (
             <>
-              {backendMode === 'holochain_network' && (
+              {isNetwork && !isRepositoryReady && (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-700 dark:text-amber-300">
-                  Holochain Network Mode is currently disconnected. You can inspect files here, but saving requires switching back to Local Demo Mode or connecting a running conductor.
+                  Holochain Network Mode is not connected to your local conductor. You can inspect files here, but saving requires a live connection (Settings → Reconnect) or Local Demo Mode.
+                </div>
+              )}
+              {isNetwork && zonesUnavailable && (
+                <div
+                  data-testid="import-zones-locked"
+                  className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-700 dark:text-amber-300"
+                >
+                  Your vault is locked, so privacy zones cannot be read. Unlock the Data Vault before
+                  publishing a route publicly (or hide the map).
                 </div>
               )}
 
@@ -549,7 +657,7 @@ export function ImportActivityModal() {
                   {/* Route Preview */}
                   <ImportRoutePreviewSvg
                     rawTrack={parsed.rawGpsTrack}
-                    publicPoints={maskPreview.publicRoutePoints}
+                    publicSegments={maskPreview.publicRouteSegments}
                   />
 
                   {/* Parsed Metrics & Detected Sensors */}
@@ -663,6 +771,7 @@ export function ImportActivityModal() {
                           </option>
                         ))}
                       </select>
+                      <RestrictedSharingNotice visibility={visibility} backendMode={backendMode} />
                     </div>
 
                     <div className="sm:col-span-2">
@@ -687,7 +796,8 @@ export function ImportActivityModal() {
                   <label className="flex items-start gap-2.5 rounded-xl border border-[#2DD4BF]/35 bg-[#2DD4BF]/6 px-3.5 py-3 cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={applyZones}
+                      checked={applyZones || isNetwork}
+                      disabled={isNetwork}
                       onChange={(ev) => setApplyZones(ev.target.checked)}
                       className="mt-0.5 h-4 w-4 accent-[#2DD4BF]"
                     />
@@ -696,7 +806,9 @@ export function ImportActivityModal() {
                         Apply Active Privacy Zones to Shared Route
                       </strong>
                       <span className="block text-[11px] text-[#475569] dark:text-[#94A3B8] mt-0.5">
-                        {enabledZones.length === 0
+                        {isNetwork && enabledZones.length > 0
+                          ? `Always applied in Network Mode: ${maskPreview.maskedPointCount} point(s) inside your ${enabledZones.length} active Privacy Zone(s) are removed from any published route.`
+                          : enabledZones.length === 0
                           ? 'No active Privacy Zones configured yet (manage zones in Data Vault or Settings).'
                           : applyZones
                             ? maskPreview.maskedPointCount > 0
@@ -745,7 +857,11 @@ export function ImportActivityModal() {
                           <>
                             <li>• Title, sport, notes &amp; headline totals</li>
                             <li>
-                              • Shared route ({maskPreview.publicRoutePoints.length} points
+                              • Shared route (
+                              {maskPreview.publicRouteSegments.reduce((n, seg) => n + seg.length, 0)} points
+                              {maskPreview.publicRouteSegments.length > 1
+                                ? ` in ${maskPreview.publicRouteSegments.length} separate segments`
+                                : ''}
                               {maskPreview.maskedPointCount > 0
                                 ? `, ${maskPreview.maskedPointCount} pts hidden by Privacy Zones`
                                 : ''}

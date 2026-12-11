@@ -35,6 +35,27 @@ import { useApp } from '../repositories/AppContext';
 import { AthleteAvatar } from '../components/AthleteAvatar';
 import { GarminSyncStatusCard } from '../components/GarminSyncStatusCard';
 import { PrivacyZonesManager } from '../components/PrivacyZonesManager';
+import { NetworkStatusPanel } from '../components/NetworkStatusPanel';
+import { useRequestGuard } from '../components/useRequestGuard';
+import { userSafeMessage } from '../holochain/errors';
+import type { RuntimeConnectionState } from '../domain/types';
+
+function connectionStateLabel(state: RuntimeConnectionState): string {
+  switch (state) {
+    case 'connected':
+      return 'Connected (local conductor)';
+    case 'connecting':
+      return 'Connecting…';
+    case 'reconnecting':
+      return 'Reconnecting…';
+    case 'error':
+      return 'Error';
+    case 'disconnected':
+      return 'Disconnected';
+    default:
+      return 'Idle';
+  }
+}
 
 export function SettingsPage() {
   const {
@@ -42,10 +63,11 @@ export function SettingsPage() {
     localRepository,
     backendMode,
     setBackendMode,
-    conductorUrl,
-    setConductorUrl,
     networkStatus,
     currentProfile,
+    isRepositoryReady,
+    networkProfileMissing,
+    connectionState,
     activeDemoHub,
     theme,
     toggleTheme,
@@ -69,14 +91,9 @@ export function SettingsPage() {
   const [profileError, setProfileError] = useState<string | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
 
-  const [conductorInput, setConductorInput] = useState(conductorUrl);
   const [myActivities, setMyActivities] = useState<Array<HolochainRecord<ActivityEntry>>>([]);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
-
-  useEffect(() => {
-    setConductorInput(conductorUrl);
-  }, [conductorUrl]);
 
   useEffect(() => {
     if (!currentProfile) return;
@@ -91,19 +108,23 @@ export function SettingsPage() {
     setHikingGoalKm(String(sportGoals.hikingWalkingKm));
   }, [currentProfile]);
 
+  const beginRequest = useRequestGuard();
+  const isNetwork = backendMode === 'holochain_network';
+
   const loadMyActivities = useCallback(async () => {
-    if (backendMode !== 'local_demo') {
+    const isCurrent = beginRequest();
+    if (!isRepositoryReady) {
       setMyActivities([]);
       return;
     }
     try {
       const agent = await repository.getCurrentAgent();
       const rows = await repository.listActivities({ author: agent });
-      setMyActivities(rows);
+      if (isCurrent()) setMyActivities(rows);
     } catch {
-      setMyActivities([]);
+      if (isCurrent()) setMyActivities([]);
     }
-  }, [backendMode, repository]);
+  }, [beginRequest, isRepositoryReady, repository]);
 
   useEffect(() => {
     void loadMyActivities();
@@ -160,18 +181,16 @@ export function SettingsPage() {
           hikingWalkingKm: Math.round(hGoal),
         },
       });
-      showToast('Athlete profile and sport goals saved locally.');
+      showToast(
+        isNetwork
+          ? 'Athlete profile published; units and goals saved as a private entry.'
+          : 'Athlete profile and sport goals saved locally.',
+      );
     } catch (err) {
-      setProfileError(err instanceof Error ? err.message : 'Unable to save profile.');
+      setProfileError(userSafeMessage(err, 'Unable to save profile.'));
     } finally {
       setSavingProfile(false);
     }
-  };
-
-  const handleSaveConductorUrl = (ev: React.FormEvent) => {
-    ev.preventDefault();
-    setConductorUrl(conductorInput);
-    showToast('Conductor WebSocket URL saved.');
   };
 
   const handleResetDemo = async () => {
@@ -184,7 +203,7 @@ export function SettingsPage() {
       }
       showToast('Demo data regenerated around a newly randomised outdoor hub.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to reset demo data.');
+      showToast(userSafeMessage(err, 'Unable to reset demo data.'));
     } finally {
       setResetting(false);
     }
@@ -204,7 +223,7 @@ export function SettingsPage() {
       URL.revokeObjectURL(url);
       showToast('Local activity archive downloaded as JSON.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to export local data.');
+      showToast(userSafeMessage(err, 'Unable to export local data.'));
     }
   };
 
@@ -308,7 +327,7 @@ export function SettingsPage() {
       </section>
 
       {/* Athlete Totals & Personal Bests */}
-      {backendMode === 'local_demo' && (
+      {isRepositoryReady && currentProfile && (
         <section className="rounded-2xl border border-[#E2E8F0] dark:border-[#25313D] bg-white dark:bg-[#141C24] p-5 sm:p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-4">
@@ -439,13 +458,22 @@ export function SettingsPage() {
       )}
 
       {/* Athlete Profile & Sport-Specific Weekly Goals Form */}
-      {backendMode === 'local_demo' && (
-        <section className="rounded-2xl border border-[#E2E8F0] dark:border-[#25313D] bg-white dark:bg-[#141C24] p-5 sm:p-6">
+      {isRepositoryReady && (
+        <section
+          data-testid="profile-form-section"
+          className="rounded-2xl border border-[#E2E8F0] dark:border-[#25313D] bg-white dark:bg-[#141C24] p-5 sm:p-6"
+        >
           <h2 className="text-base font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-            Athlete Profile &amp; Sport Goals
+            {networkProfileMissing ? 'Create Your Athlete Profile' : 'Athlete Profile & Sport Goals'}
           </h2>
+          {isNetwork && (
+            <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
+              Display name, bio, location and favourite sports are public on the network. Units and
+              weekly goals are stored as a private entry on your source chain.
+            </p>
+          )}
 
-          <form onSubmit={handleSaveProfile} className="mt-4 space-y-4">
+          <form onSubmit={handleSaveProfile} data-testid="profile-form" className="mt-4 space-y-4">
             {profileError && (
               <div
                 role="alert"
@@ -604,7 +632,7 @@ export function SettingsPage() {
                 disabled={savingProfile}
                 className="rounded-xl bg-[#FF6B35] hover:bg-[#FF7E4F] disabled:opacity-60 px-5 py-2.5 text-sm font-semibold text-[#0B1015] transition-colors cursor-pointer"
               >
-                {savingProfile ? 'Saving...' : 'Save Profile'}
+                {savingProfile ? 'Saving...' : networkProfileMissing ? 'Create Profile' : 'Save Profile'}
               </button>
             </div>
           </form>
@@ -612,7 +640,7 @@ export function SettingsPage() {
       )}
 
       {/* Randomised Privacy Zones Manager */}
-      {backendMode === 'local_demo' && <PrivacyZonesManager />}
+      {isRepositoryReady && <PrivacyZonesManager />}
 
       {/* Honest Garmin & GPS Watch Sync Status */}
       <GarminSyncStatusCard />
@@ -664,49 +692,32 @@ export function SettingsPage() {
           >
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                <WifiOff className="h-4 w-4 text-amber-500" aria-hidden="true" />
+                {isNetwork && connectionState === 'connected' ? (
+                  <Network className="h-4 w-4 text-[#2DD4BF]" aria-hidden="true" />
+                ) : (
+                  <WifiOff className="h-4 w-4 text-amber-500" aria-hidden="true" />
+                )}
                 Holochain Network Mode
               </span>
-              <span className="text-xs font-medium text-amber-600 dark:text-amber-400">
-                {backendMode === 'holochain_network' ? 'Disconnected' : 'Select'}
+              <span
+                data-testid="network-mode-status"
+                className={`text-xs font-medium ${
+                  isNetwork && connectionState === 'connected'
+                    ? 'text-[#0F766E] dark:text-[#2DD4BF]'
+                    : 'text-amber-600 dark:text-amber-400'
+                }`}
+              >
+                {isNetwork ? connectionStateLabel(connectionState) : 'Select'}
               </span>
             </div>
             <p className="mt-1.5 text-xs text-[#475569] dark:text-[#94A3B8] leading-relaxed">
-              Connects to a local Holochain 0.7 conductor for peer-to-peer sharing. Never fabricates peers or falls back silently.
+              Connects to your local Holochain 0.7 conductor (via @holochain/client 0.21.2) for peer-to-peer sharing. Never fabricates peers or falls back silently to demo data.
             </p>
           </button>
         </div>
 
-        {/* Conductor WebSocket URL Configuration */}
-        <form onSubmit={handleSaveConductorUrl} className="space-y-2">
-          <label
-            htmlFor="conductor-url"
-            className="block text-xs font-medium text-[#334155] dark:text-[#CBD5E1]"
-          >
-            Holochain Conductor WebSocket URL
-          </label>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <input
-              id="conductor-url"
-              type="text"
-              value={conductorInput}
-              onChange={(ev) => setConductorInput(ev.target.value)}
-              placeholder="ws://localhost:8888"
-              className="flex-1 min-w-[220px] rounded-xl border border-[#CBD5E1] dark:border-[#25313D] bg-[#F8FAFC] dark:bg-[#0B1015] px-3.5 py-2 text-sm font-mono text-[#0F172A] dark:text-[#F1F5F9] focus:border-[#FF6B35] focus:outline-none"
-            />
-            <button
-              type="submit"
-              className="rounded-xl border border-[#CBD5E1] dark:border-[#25313D] bg-[#F8FAFC] dark:bg-[#1B2632] hover:border-[#FF6B35] px-4 py-2 text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] transition-colors cursor-pointer"
-            >
-              Update URL
-            </button>
-          </div>
-          {networkStatus?.lastError && (
-            <p className="text-xs text-amber-700 dark:text-amber-300 leading-relaxed pt-1">
-              {networkStatus.lastError}
-            </p>
-          )}
-        </form>
+        {/* Live runtime details (Network Mode only) */}
+        {isNetwork && <NetworkStatusPanel />}
 
         {/* Collapsed-by-default Advanced Technical Identity Details */}
         <details className="rounded-xl border border-[#E2E8F0] dark:border-[#25313D] bg-[#F8FAFC] dark:bg-[#0B1015] overflow-hidden group">
@@ -741,10 +752,10 @@ export function SettingsPage() {
                 Holochain Agent Public Key
               </div>
               <div className="font-mono text-[11px] text-amber-700 dark:text-amber-300">
-                {networkStatus?.agentPubKey ?? 'Not provisioned (no live conductor connected)'}
+                {networkStatus?.agentPubKey ?? (isNetwork ? 'Not available (no live conductor session)' : 'Inactive in Local Demo Mode')}
               </div>
               <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
-                A genuine Ed25519 AgentPubKey is issued exclusively by a running Holochain 0.7 conductor and lair-keystore.
+                A genuine Ed25519 AgentPubKey issued by your local Holochain 0.7 conductor and lair-keystore. The zome-call signing key and capability secret for this browser session are held in memory only.
               </p>
             </div>
           </div>

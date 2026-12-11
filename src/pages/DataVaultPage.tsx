@@ -22,7 +22,6 @@ import {
   formatDuration,
   formatElevation,
   getActivityTypeLabel,
-  getHonestSyncStatus,
   getVisibilityLabel,
 } from '../domain/analytics';
 import { exportActivityToGpx } from '../domain/importers';
@@ -36,6 +35,11 @@ import {
   type VaultSummary,
 } from '../domain/types';
 import { useApp } from '../repositories/AppContext';
+import { getEntrySyncStatus } from '../components/syncStatus';
+import { useRequestGuard } from '../components/useRequestGuard';
+import { PublishConfirmDialog, type VisibilityDialogKind } from '../components/PublishConfirmDialog';
+import { requiredVisibilityDialog } from '../components/visibilityDialog';
+import { userSafeMessage } from '../holochain/errors';
 import { HolochainDisconnectedState } from '../components/HolochainDisconnectedState';
 import { PrivacyZonesManager } from '../components/PrivacyZonesManager';
 import { RoutePolylineSvg } from '../components/RoutePolylineSvg';
@@ -82,8 +86,8 @@ function getTelemetryStatusMeta(status: PrivateTelemetryStatus): {
 export function DataVaultPage() {
   const {
     repository,
-    localRepository,
     backendMode,
+    isRepositoryReady,
     networkStatus,
     unit,
     dataVersion,
@@ -112,24 +116,41 @@ export function DataVaultPage() {
   const [previewRecord, setPreviewRecord] = useState<HolochainRecord<ActivityEntry> | null>(null);
   const [retractionNotice, setRetractionNotice] = useState<string | null>(null);
 
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [pendingVisibility, setPendingVisibility] = useState<{
+    record: HolochainRecord<ActivityEntry>;
+    nextVis: ActivityVisibility;
+    kind: VisibilityDialogKind;
+  } | null>(null);
+  const [visibilityBusy, setVisibilityBusy] = useState(false);
+  const beginRequest = useRequestGuard();
+  const isNetwork = backendMode === 'holochain_network';
+
   const loadVaultData = useCallback(async () => {
-    if (backendMode !== 'local_demo') {
+    const isCurrent = beginRequest();
+    if (!isRepositoryReady) {
+      setMyActivities([]);
+      setSummary(null);
       setLoading(false);
       return;
     }
     setLoading(true);
+    setLoadError(null);
     try {
       const agent = await repository.getCurrentAgent();
       const [mine, vaultSummary] = await Promise.all([
         repository.listActivities({ author: agent }),
         repository.getVaultSummary(),
       ]);
+      if (!isCurrent()) return;
       setMyActivities(mine);
       setSummary(vaultSummary);
+    } catch (err) {
+      if (isCurrent()) setLoadError(userSafeMessage(err, 'Unable to load your Personal Data Vault.'));
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [backendMode, repository]);
+  }, [beginRequest, isRepositoryReady, repository]);
 
   useEffect(() => {
     void loadVaultData();
@@ -154,7 +175,7 @@ export function DataVaultPage() {
       setConfirmPassphrase('');
       showToast('Local AES-GCM 256-bit vault encryption enabled for all raw GPS tracks.');
     } catch (err) {
-      setCryptoError(err instanceof Error ? err.message : 'Unable to enable vault encryption.');
+      setCryptoError(userSafeMessage(err, 'Unable to enable vault encryption.'));
     } finally {
       setCryptoBusy(false);
     }
@@ -167,7 +188,7 @@ export function DataVaultPage() {
       await repository.lockVault();
       showToast('Personal Data Vault locked — encryption key cleared from memory.');
     } catch (err) {
-      setCryptoError(err instanceof Error ? err.message : 'Unable to lock vault.');
+      setCryptoError(userSafeMessage(err, 'Unable to lock vault.'));
     } finally {
       setCryptoBusy(false);
     }
@@ -186,7 +207,7 @@ export function DataVaultPage() {
       setUnlockInput('');
       showToast('Personal Data Vault unlocked for this session.');
     } catch (err) {
-      setCryptoError(err instanceof Error ? err.message : 'Invalid vault passphrase.');
+      setCryptoError(userSafeMessage(err, 'Invalid vault passphrase.'));
     } finally {
       setCryptoBusy(false);
     }
@@ -195,10 +216,33 @@ export function DataVaultPage() {
   const handleVisibilityChange = async (
     record: HolochainRecord<ActivityEntry>,
     nextVis: ActivityVisibility,
+    confirmed = false,
   ) => {
-    const wasShared = record.entry.visibility !== 'private';
+    const wasShared = isNetwork
+      ? record.entry.sharingStatus === 'published'
+      : record.entry.visibility !== 'private';
+    const dialog = requiredVisibilityDialog(backendMode, record.entry, nextVis);
+    if (dialog && !confirmed) {
+      setPendingVisibility({ record, nextVis, kind: dialog });
+      return;
+    }
     try {
-      await repository.updateActivity(record.meta.originalActionHash, { visibility: nextVis });
+      await repository.updateActivity(
+        record.meta.originalActionHash,
+        { visibility: nextVis },
+        { confirmPublic: nextVis === 'public' && confirmed },
+      );
+      if (isNetwork && (nextVis === 'followers' || nextVis === 'club')) {
+        showToast(
+          `${getVisibilityLabel(nextVis)} sharing is not available yet — "${record.entry.title}" is kept private.`,
+        );
+        if (wasShared) {
+          setRetractionNotice(
+            `"${record.entry.title}" was withdrawn from public feeds and is now private. Peers that already received the public summary may keep a copy.`,
+          );
+        }
+        return;
+      }
       if (wasShared && nextVis === 'private') {
         setRetractionNotice(
           `"${record.entry.title}" is now Private and removed from Explore, Community, and Following feeds on this device. Note: on a live peer-to-peer Holochain network, previously shared summaries already replicated to peers cannot be guaranteed to be retracted everywhere.`,
@@ -206,7 +250,18 @@ export function DataVaultPage() {
       }
       showToast(`Visibility for "${record.entry.title}" updated to ${getVisibilityLabel(nextVis)}.`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to change visibility.');
+      showToast(userSafeMessage(err, 'Unable to change visibility.'));
+    }
+  };
+
+  const confirmPendingVisibility = async () => {
+    if (!pendingVisibility) return;
+    setVisibilityBusy(true);
+    try {
+      await handleVisibilityChange(pendingVisibility.record, pendingVisibility.nextVis, true);
+    } finally {
+      setVisibilityBusy(false);
+      setPendingVisibility(null);
     }
   };
 
@@ -235,7 +290,7 @@ export function DataVaultPage() {
       URL.revokeObjectURL(url);
       showToast(`Exported ${safeName || 'activity'}.gpx.`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to export GPX file.');
+      showToast(userSafeMessage(err, 'Unable to export GPX file.'));
     }
   };
 
@@ -245,7 +300,7 @@ export function DataVaultPage() {
       setConfirmAction(null);
       showToast('Your full GPS route was deleted from local storage. Activity totals preserved.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to delete raw GPS track.');
+      showToast(userSafeMessage(err, 'Unable to delete raw GPS track.'));
     }
   };
 
@@ -253,15 +308,19 @@ export function DataVaultPage() {
     try {
       await repository.deleteActivity(hash);
       setConfirmAction(null);
-      showToast('Activity and associated data permanently removed.');
+      showToast(
+        isNetwork
+          ? 'Activity deleted and withdrawn from feeds. Peers that already received it may keep a copy.'
+          : 'Activity and associated data permanently removed.',
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to delete activity.');
+      showToast(userSafeMessage(err, 'Unable to delete activity.'));
     }
   };
 
   const handleExportCompleteVaultJson = async () => {
     try {
-      const json = await localRepository.exportLocalActivitiesJson();
+      const json = await repository.exportLocalActivitiesJson();
       const blob = new Blob([json], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -273,11 +332,11 @@ export function DataVaultPage() {
       URL.revokeObjectURL(url);
       showToast('Complete Personal Data Vault exported as JSON.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to export Data Vault.');
+      showToast(userSafeMessage(err, 'Unable to export Data Vault.'));
     }
   };
 
-  if (backendMode === 'holochain_network') {
+  if (!isRepositoryReady) {
     return (
       <div className="space-y-6">
         <h1 className="text-2xl font-bold tracking-tight">Personal Data Vault</h1>
@@ -288,6 +347,19 @@ export function DataVaultPage() {
 
   return (
     <div className="space-y-6">
+      <PublishConfirmDialog
+        open={pendingVisibility !== null}
+        kind={pendingVisibility?.kind ?? 'publish'}
+        entry={pendingVisibility ? { ...pendingVisibility.record.entry, visibility: pendingVisibility.nextVis } : null}
+        busy={visibilityBusy}
+        onConfirm={() => void confirmPendingVisibility()}
+        onCancel={() => setPendingVisibility(null)}
+      />
+      {loadError && (
+        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-700 dark:text-red-300">
+          {loadError}
+        </div>
+      )}
       {/* Header & Ownership Banner */}
       <section className="rounded-2xl border border-[#2DD4BF]/35 bg-white dark:bg-[#141C24] p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -612,7 +684,7 @@ export function DataVaultPage() {
                   (summary?.activePrivacyZoneCount ?? 0) > 0 &&
                   Boolean(summary?.privacyZoneAppliedByHash[hash]) &&
                   maskedCount > 0;
-                const syncStatus = getHonestSyncStatus(entry.visibility, backendMode);
+                const syncStatus = getEntrySyncStatus(entry, backendMode);
                 const confirmingRaw =
                   confirmAction?.hash === hash && confirmAction.kind === 'raw';
                 const confirmingAct =
@@ -803,15 +875,15 @@ export function DataVaultPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[#475569] dark:text-[#94A3B8]">
             <div className="space-y-1.5">
               <div className="flex justify-between gap-2">
-                <span>Local Store ID</span>
-                <code className="font-mono text-[#0F172A] dark:text-[#F1F5F9]">
-                  {networkStatus?.localDemoId ?? 'local-demo'}
+                <span>{isNetwork ? 'Vault Identity' : 'Local Store ID'}</span>
+                <code className="font-mono text-[#0F172A] dark:text-[#F1F5F9] truncate max-w-[60%]">
+                  {isNetwork ? (networkStatus?.agentPubKey ?? '—') : (networkStatus?.localDemoId ?? 'local-demo')}
                 </code>
               </div>
               <div className="flex justify-between gap-2">
                 <span>IndexedDB Schema</span>
                 <code className="font-mono text-[#0F172A] dark:text-[#F1F5F9]">
-                  trailmesh_local_v1 (v2)
+                  {isNetwork ? 'trailmesh_net_vault_v1 (per identity)' : 'trailmesh_local_v1 (v2)'}
                 </code>
               </div>
               <div className="flex justify-between gap-2">
@@ -942,6 +1014,7 @@ export function DataVaultPage() {
                   </div>
                   <RoutePolylineSvg
                     points={previewRecord.entry.publicRoutePoints}
+                    segments={previewRecord.entry.publicRouteSegments}
                     elevationProfile={previewRecord.entry.elevationProfile}
                     hiddenByPrivacy={Boolean(previewRecord.entry.hideMap)}
                     height={116}

@@ -20,6 +20,7 @@ import type {
   AgentPubKeyB64,
   AthleteProfileEntry,
   ClubEntry,
+  ClubInput,
   CommentRecord,
   DemoHubMetadata,
   EncryptedPayload,
@@ -37,7 +38,8 @@ import type {
   VaultEncryptionConfig,
   VaultSummary,
 } from '../domain/types';
-import type { FitnessRepository } from './FitnessRepository';
+import type { FitnessRepository, PublishOptions } from './FitnessRepository';
+import { LocalRepositoryError } from '../holochain/errors';
 
 interface StoredMetaState {
   id: 'app_meta';
@@ -272,7 +274,7 @@ export class LocalFitnessRepository implements FitnessRepository {
     const db = await this.ensureSeeded();
     const meta = await db.get('meta', 'app_meta');
     if (!meta) {
-      throw new Error('Local demo identity could not be initialised.');
+      throw new LocalRepositoryError('Local demo identity could not be initialised.');
     }
     return meta.currentAgent;
   }
@@ -318,6 +320,7 @@ export class LocalFitnessRepository implements FitnessRepository {
   async createActivity(
     entry: ActivityEntry,
     privateData?: PrivateActivityData,
+    _options?: PublishOptions,
   ): Promise<HolochainRecord<ActivityEntry>> {
     const db = await this.ensureSeeded();
     const meta = await db.get('meta', 'app_meta');
@@ -449,17 +452,18 @@ export class LocalFitnessRepository implements FitnessRepository {
   async updateActivity(
     originalActionHash: ActionHashB64,
     patch: Partial<ActivityEntry>,
+    _options?: PublishOptions,
   ): Promise<HolochainRecord<ActivityEntry>> {
     const run = async (): Promise<HolochainRecord<ActivityEntry>> => {
       const db = await this.ensureSeeded();
       const existing = await db.get('activities', originalActionHash);
       if (!existing) {
-        throw new Error('Activity not found in local storage.');
+        throw new LocalRepositoryError('Activity not found in local storage.');
       }
 
       const currentAgent = await this.getCurrentAgent();
       if (existing.meta.author !== currentAgent) {
-        throw new Error('Only the original author can update this activity record.');
+        throw new LocalRepositoryError('Only the original author can update this activity record.');
       }
 
       const nextVisibility = patch.visibility ?? existing.entry.visibility;
@@ -495,7 +499,7 @@ export class LocalFitnessRepository implements FitnessRepository {
 
     const currentAgent = await this.getCurrentAgent();
     if (existing.meta.author !== currentAgent) {
-      throw new Error('Only the original author can delete this activity record.');
+      throw new LocalRepositoryError('Only the original author can delete this activity record.');
     }
 
     const tx = db.transaction(['activities', 'privateData', 'kudos', 'comments'], 'readwrite');
@@ -526,7 +530,7 @@ export class LocalFitnessRepository implements FitnessRepository {
 
     const currentAgent = await this.getCurrentAgent();
     if (existing.meta.author !== currentAgent) {
-      throw new Error('Only the original author can delete private telemetry.');
+      throw new LocalRepositoryError('Only the original author can delete private telemetry.');
     }
 
     await db.delete('privateData', originalActionHash);
@@ -628,7 +632,7 @@ export class LocalFitnessRepository implements FitnessRepository {
   async addComment(activityHash: ActionHashB64, body: string): Promise<CommentRecord> {
     const trimmed = body.trim();
     if (!trimmed) {
-      throw new Error('Comment cannot be empty.');
+      throw new LocalRepositoryError('Comment cannot be empty.');
     }
 
     const db = await this.ensureSeeded();
@@ -693,6 +697,95 @@ export class LocalFitnessRepository implements FitnessRepository {
   async listClubs(): Promise<Array<HolochainRecord<ClubEntry>>> {
     const db = await this.ensureSeeded();
     return db.getAll('clubs');
+  }
+
+  // ---- v0.3 extensions (Local Demo semantics: single-device, no version history) ----
+
+  async getActivityHistory(
+    originalActionHash: ActionHashB64,
+  ): Promise<Array<HolochainRecord<ActivityEntry>>> {
+    const db = await this.ensureSeeded();
+    const record = await db.get('activities', originalActionHash);
+    return record ? [record] : [];
+  }
+
+  async listFollowers(agent: AgentPubKeyB64): Promise<AgentPubKeyB64[]> {
+    const db = await this.ensureSeeded();
+    const rows = await db.getAll('follows');
+    return rows.filter((r) => r.link.following === agent).map((r) => r.link.follower);
+  }
+
+  async deleteComment(commentHash: ActionHashB64): Promise<void> {
+    const db = await this.ensureSeeded();
+    const existing = await db.get('comments', commentHash);
+    if (!existing) return;
+    const currentAgent = await this.getCurrentAgent();
+    if (existing.meta.author !== currentAgent) {
+      throw new LocalRepositoryError('Only the comment author can delete this comment.');
+    }
+    await db.delete('comments', commentHash);
+    this.emit('social_changed');
+  }
+
+  async createClub(input: ClubInput): Promise<HolochainRecord<ClubEntry>> {
+    const name = input.name.trim();
+    if (!name) throw new LocalRepositoryError('Club name is required.');
+    const db = await this.ensureSeeded();
+    const currentAgent = await this.getCurrentAgent();
+    const actionHash = createDemoActionHash();
+    const record: HolochainRecord<ClubEntry> = {
+      meta: {
+        originalActionHash: actionHash,
+        actionHash,
+        entryHash: createDemoEntryHash(),
+        author: currentAgent,
+        createdAt: Date.now(),
+      },
+      entry: {
+        name,
+        description: input.description.trim(),
+        location: input.location.trim(),
+        sport: input.sport,
+        memberCount: 1,
+        isMember: true,
+      },
+    };
+    await db.put('clubs', record);
+    this.emit('clubs_changed');
+    return record;
+  }
+
+  private async setClubMembership(
+    clubHash: ActionHashB64,
+    member: boolean,
+  ): Promise<HolochainRecord<ClubEntry>> {
+    const db = await this.ensureSeeded();
+    const existing = await db.get('clubs', clubHash);
+    if (!existing) throw new LocalRepositoryError('Club not found in local storage.');
+    if (Boolean(existing.entry.isMember) === member) return existing;
+    const updated: HolochainRecord<ClubEntry> = {
+      ...existing,
+      entry: {
+        ...existing.entry,
+        isMember: member,
+        memberCount: Math.max(0, existing.entry.memberCount + (member ? 1 : -1)),
+      },
+    };
+    await db.put('clubs', updated);
+    this.emit('clubs_changed');
+    return updated;
+  }
+
+  async joinClub(clubHash: ActionHashB64): Promise<HolochainRecord<ClubEntry>> {
+    return this.setClubMembership(clubHash, true);
+  }
+
+  async leaveClub(clubHash: ActionHashB64): Promise<HolochainRecord<ClubEntry>> {
+    return this.setClubMembership(clubHash, false);
+  }
+
+  async resolveActivityIdentity(originalActionHash: ActionHashB64): Promise<ActionHashB64> {
+    return originalActionHash;
   }
 
   async listPrivacyZones(): Promise<PrivacyZone[]> {
@@ -815,7 +908,7 @@ export class LocalFitnessRepository implements FitnessRepository {
   async enableVaultEncryption(passphrase: string): Promise<void> {
     const db = await this.ensureSeeded();
     const meta = await db.get('meta', 'app_meta');
-    if (!meta) throw new Error('Local vault metadata not found.');
+    if (!meta) throw new LocalRepositoryError('Local vault metadata not found.');
 
     const { config, key } = await createVaultEncryptionConfig(passphrase);
     const allPrivateRows = await db.getAll('privateData');

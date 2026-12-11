@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useOptionalBackendMode } from '../repositories/AppContext';
 
 const AVATAR_PALETTES = [
   'bg-[#FF6B35]/15 text-[#D94E1F] dark:text-[#FF8559] border-[#FF6B35]/30',
@@ -14,6 +15,25 @@ function getInitials(name: string): string {
   if (parts.length === 0) return 'TM';
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+/**
+ * Security review M4: a remote avatar URL is chosen by its (possibly hostile) author, and
+ * fetching it would reveal this viewer's IP address and viewing time to that host. Only inline
+ * `data:image/` URLs and same-origin paths are ever loaded automatically. In Holochain Network
+ * Mode (or outside the provider) remote URLs are never loaded; initials are shown instead.
+ * Local Demo Mode keeps its bundled/demo avatars.
+ */
+function isAutoLoadableAvatar(url: string, networkMode: boolean): boolean {
+  const trimmed = url.trim();
+  if (/^data:image\/(png|jpeg|webp|gif);base64,/i.test(trimmed)) return true;
+  try {
+    const parsed = new URL(trimmed, window.location.href);
+    if (parsed.origin === window.location.origin) return true;
+    return !networkMode && parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 
 function hashString(str: string): number {
@@ -32,6 +52,9 @@ interface AthleteAvatarProps {
 
 export function AthleteAvatar({ name, avatarUrl, size = 'md' }: AthleteAvatarProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  const backendMode = useOptionalBackendMode();
+  const networkMode = backendMode !== 'local_demo';
+  const canLoad = Boolean(avatarUrl) && isAutoLoadableAvatar(avatarUrl ?? '', networkMode);
 
   const sizeClass =
     size === 'sm'
@@ -42,7 +65,7 @@ export function AthleteAvatar({ name, avatarUrl, size = 'md' }: AthleteAvatarPro
 
   const palette = AVATAR_PALETTES[hashString(name) % AVATAR_PALETTES.length];
 
-  if (avatarUrl && !imgFailed) {
+  if (avatarUrl && canLoad && !imgFailed) {
     return (
       <img
         src={avatarUrl}

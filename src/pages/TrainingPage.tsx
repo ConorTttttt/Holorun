@@ -21,26 +21,37 @@ import {
 import type { ActivityEntry, ActivityType, HolochainRecord } from '../domain/types';
 import { useApp } from '../repositories/AppContext';
 import { HolochainDisconnectedState } from '../components/HolochainDisconnectedState';
+import { useRequestGuard } from '../components/useRequestGuard';
+import { userSafeMessage } from '../holochain/errors';
 
 export function TrainingPage() {
-  const { repository, backendMode, unit, theme, dataVersion } = useApp();
+  const { repository, isRepositoryReady, unit, theme, dataVersion } = useApp();
   const [activities, setActivities] = useState<Array<HolochainRecord<ActivityEntry>>>([]);
   const [loading, setLoading] = useState(true);
 
+  const [error, setError] = useState<string | null>(null);
+  const beginRequest = useRequestGuard();
+
   const loadActivities = useCallback(async () => {
-    if (backendMode !== 'local_demo') {
+    const isCurrent = beginRequest();
+    if (!isRepositoryReady) {
+      setActivities([]);
       setLoading(false);
       return;
     }
     setLoading(true);
+    setError(null);
     try {
       const agent = await repository.getCurrentAgent();
       const list = await repository.listActivities({ author: agent });
+      if (!isCurrent()) return;
       setActivities(list);
+    } catch (err) {
+      if (isCurrent()) setError(userSafeMessage(err, 'Unable to load your training data.'));
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [backendMode, repository]);
+  }, [beginRequest, isRepositoryReady, repository]);
 
   useEffect(() => {
     void loadActivities();
@@ -106,7 +117,7 @@ export function TrainingPage() {
     return Array.from(map.entries()).sort((a, b) => b[1].distanceMetres - a[1].distanceMetres);
   }, [activities]);
 
-  if (backendMode === 'holochain_network') {
+  if (!isRepositoryReady) {
     return (
       <div className="space-y-6">
         <h1 className="text-2xl font-bold tracking-tight">Training</h1>
@@ -135,6 +146,12 @@ export function TrainingPage() {
           Personalised load &amp; zones scheduled for v0.3
         </span>
       </div>
+
+      {error && (
+        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-700 dark:text-red-300">
+          {error}
+        </div>
+      )}
 
       {/* 5-Week Volume Chart */}
       <section className="rounded-2xl border border-[#E2E8F0] dark:border-[#25313D] bg-white dark:bg-[#141C24] p-6">

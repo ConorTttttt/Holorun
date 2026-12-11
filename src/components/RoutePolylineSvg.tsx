@@ -3,6 +3,11 @@ import { EyeOff } from 'lucide-react';
 
 interface RoutePolylineSvgProps {
   points?: Array<[number, number]>;
+  /**
+   * Disconnected route segments (privacy-zone masked). When present they take precedence over
+   * `points` and are drawn as separate sub-paths so removed sections are never bridged.
+   */
+  segments?: Array<Array<[number, number]>>;
   elevationProfile?: number[];
   height?: number;
   className?: string;
@@ -16,13 +21,23 @@ interface RoutePolylineSvgProps {
  * Features topographic contour lines, start/finish pins, and an optional bottom elevation sparkline.
  */
 export function RoutePolylineSvg({
-  points,
+  points: pointsProp,
+  segments,
   elevationProfile,
   height = 156,
   className = '',
   label = 'Activity route preview',
   hiddenByPrivacy = false,
 }: RoutePolylineSvgProps) {
+  const usableSegments = useMemo(
+    () => (segments ?? []).filter((seg) => seg.length >= 2),
+    [segments],
+  );
+  const points = useMemo(
+    () => (usableSegments.length > 0 ? usableSegments.flat() : pointsProp),
+    [usableSegments, pointsProp],
+  );
+
   const geometry = useMemo(() => {
     if (hiddenByPrivacy || !points || points.length < 2) return null;
 
@@ -68,8 +83,17 @@ export function RoutePolylineSvg({
       y: Number((offsetY + (p.y - minY) * scale).toFixed(1)),
     }));
 
+    // Indices where a new disconnected segment starts (move-to instead of line-to).
+    const segmentStarts = new Set<number>([0]);
+    if (usableSegments.length > 0) {
+      let offset = 0;
+      for (const seg of usableSegments) {
+        segmentStarts.add(offset);
+        offset += seg.length;
+      }
+    }
     const pathD = coords
-      .map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x} ${c.y}`)
+      .map((c, idx) => `${segmentStarts.has(idx) ? 'M' : 'L'} ${c.x} ${c.y}`)
       .join(' ');
 
     // Compact elevation sparkline along the bottom edge
@@ -106,7 +130,7 @@ export function RoutePolylineSvg({
       sparkLineD,
       sparkAreaD,
     };
-  }, [points, elevationProfile, height, hiddenByPrivacy]);
+  }, [points, usableSegments, elevationProfile, height, hiddenByPrivacy]);
 
   if (hiddenByPrivacy) {
     return (

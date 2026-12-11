@@ -9,6 +9,12 @@ const LIGHT_STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
 export interface ActivityRouteMapProps {
   /** Ordered [lng, lat] coordinates for the route line */
   coordinates: Array<[number, number]>;
+  /**
+   * Disconnected route segments (privacy-zone masked public route). When present they take
+   * precedence over `coordinates`, and each segment is drawn as a separate line so the map
+   * never joins points across a masked gap (security review L1).
+   */
+  segments?: Array<Array<[number, number]>>;
   theme: ThemeMode;
   highlightedCoord?: [number, number] | null;
   viewLabel?: string;
@@ -22,6 +28,22 @@ function buildCoordsSignature(coords: Array<[number, number]>): string {
   const mid = coords[Math.floor(len / 2)];
   const last = coords[len - 1];
   return `${len}:${first[0].toFixed(5)},${first[1].toFixed(5)}:${mid[0].toFixed(5)},${mid[1].toFixed(5)}:${last[0].toFixed(5)},${last[1].toFixed(5)}`;
+}
+
+type RouteLines = Array<Array<[number, number]>>;
+
+/** Lines to draw: valid segments if any were supplied, otherwise the single coordinate list. */
+function resolveRouteLines(
+  coordinates: Array<[number, number]>,
+  segments: RouteLines | undefined,
+): RouteLines {
+  const valid = (segments ?? []).filter((seg) => seg.length >= 2);
+  if (valid.length > 0) return valid;
+  return coordinates.length >= 2 ? [coordinates] : [];
+}
+
+function buildLinesSignature(lines: RouteLines): string {
+  return `${lines.length}|${lines.map((line) => buildCoordsSignature(line)).join('|')}`;
 }
 
 function buildFallbackStyle(theme: ThemeMode): maplibregl.StyleSpecification {
@@ -117,7 +139,8 @@ function buildGraticuleGeoJson(bounds: [[number, number], [number, number]]) {
  * never blanks or recreates the map canvas.
  */
 function ActivityRouteMapInner({
-  coordinates,
+  coordinates: rawCoordinates,
+  segments,
   theme,
   highlightedCoord,
   viewLabel,
@@ -129,11 +152,19 @@ function ActivityRouteMapInner({
   const styleAppliedRef = useRef<ThemeMode>(theme);
   const usingFallbackRef = useRef(false);
 
-  const coordsKey = useMemo(() => buildCoordsSignature(coordinates), [coordinates]);
+  const routeLines = useMemo(
+    () => resolveRouteLines(rawCoordinates, segments),
+    [rawCoordinates, segments],
+  );
+  // Flattened points: used only for bounds/centre, never drawn as one line.
+  const coordinates = useMemo(() => routeLines.flat(), [routeLines]);
+  const coordsKey = useMemo(() => buildLinesSignature(routeLines), [routeLines]);
   const appliedCoordsKeyRef = useRef<string>(coordsKey);
 
   const coordsRef = useRef<Array<[number, number]>>(coordinates);
   coordsRef.current = coordinates;
+  const linesRef = useRef<RouteLines>(routeLines);
+  linesRef.current = routeLines;
 
   const bounds = useMemo(() => computeBounds(coordinates), [coordsKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const boundsRef = useRef<[[number, number], [number, number]] | null>(bounds);
@@ -146,7 +177,7 @@ function ActivityRouteMapInner({
   const [tilesFallbackActive, setTilesFallbackActive] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  const hasValidRoute = coordinates.length >= 2;
+  const hasValidRoute = routeLines.length > 0;
 
   const fitRouteBounds = useCallback((duration = 320) => {
     const map = mapRef.current;
@@ -164,9 +195,11 @@ function ActivityRouteMapInner({
   }, []);
 
   const attachRouteLayers = useCallback((map: maplibregl.Map, activeTheme: ThemeMode) => {
-    const coords = coordsRef.current;
+    const lines = linesRef.current;
     const currentBounds = boundsRef.current;
-    if (coords.length < 2 || !currentBounds) return;
+    if (lines.length === 0 || !currentBounds) return;
+    const firstLine = lines[0];
+    const lastLine = lines[lines.length - 1];
 
     if (usingFallbackRef.current) {
       const graticule = buildGraticuleGeoJson(currentBounds);
@@ -193,8 +226,8 @@ function ActivityRouteMapInner({
       type: 'Feature' as const,
       properties: {},
       geometry: {
-        type: 'LineString' as const,
-        coordinates: coords,
+        type: 'MultiLineString' as const,
+        coordinates: lines,
       },
     };
 
@@ -204,12 +237,12 @@ function ActivityRouteMapInner({
         {
           type: 'Feature' as const,
           properties: { role: 'start' },
-          geometry: { type: 'Point' as const, coordinates: coords[0] },
+          geometry: { type: 'Point' as const, coordinates: firstLine[0] },
         },
         {
           type: 'Feature' as const,
           properties: { role: 'finish' },
-          geometry: { type: 'Point' as const, coordinates: coords[coords.length - 1] },
+          geometry: { type: 'Point' as const, coordinates: lastLine[lastLine.length - 1] },
         },
       ],
     };
@@ -599,7 +632,10 @@ export const ActivityRouteMap = React.memo(ActivityRouteMapInner, (prev, next) =
   if (prev.theme !== next.theme) return false;
   if (prev.viewLabel !== next.viewLabel) return false;
   if (prev.heightClass !== next.heightClass) return false;
-  if (buildCoordsSignature(prev.coordinates) !== buildCoordsSignature(next.coordinates)) {
+  if (
+    buildLinesSignature(resolveRouteLines(prev.coordinates, prev.segments)) !==
+    buildLinesSignature(resolveRouteLines(next.coordinates, next.segments))
+  ) {
     return false;
   }
   const prevH = prev.highlightedCoord;

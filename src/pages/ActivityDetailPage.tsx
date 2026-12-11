@@ -44,7 +44,6 @@ import {
   formatSpeed,
   getActivityTypeLabel,
   getCadenceUnit,
-  getHonestSyncStatus,
   getVisibilityLabel,
   isPaceSport,
 } from '../domain/analytics';
@@ -59,6 +58,12 @@ import {
   type PrivateActivityData,
 } from '../domain/types';
 import { useApp } from '../repositories/AppContext';
+import { getEntrySyncStatus } from '../components/syncStatus';
+import { useRequestGuard } from '../components/useRequestGuard';
+import { DeletionRetentionNotice } from '../components/DeletionRetentionNotice';
+import { PublishConfirmDialog, type VisibilityDialogKind } from '../components/PublishConfirmDialog';
+import { requiredVisibilityDialog } from '../components/visibilityDialog';
+import { userSafeMessage } from '../holochain/errors';
 import { ActivityRouteMap } from '../components/ActivityRouteMap';
 import { AthleteAvatar } from '../components/AthleteAvatar';
 import { HolochainDisconnectedState } from '../components/HolochainDisconnectedState';
@@ -99,6 +104,7 @@ export function ActivityDetailPage() {
   const {
     repository,
     backendMode,
+    isRepositoryReady,
     selectedActivityHash,
     currentAgent,
     theme,
@@ -107,6 +113,7 @@ export function ActivityDetailPage() {
     navigate,
     openEditActivityModal,
     showToast,
+    holochainRepository,
   } = useApp();
 
   const [record, setRecord] = useState<HolochainRecord<ActivityEntry> | null>(null);
@@ -129,15 +136,66 @@ export function ActivityDetailPage() {
   const [submittingComment, setSubmittingComment] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  const beginRequest = useRequestGuard();
+  const isNetwork = backendMode === 'holochain_network';
+  const [history, setHistory] = useState<Array<HolochainRecord<ActivityEntry>>>([]);
+  const [pendingUpdate, setPendingUpdate] = useState<{
+    patch: Partial<ActivityEntry>;
+    kind: VisibilityDialogKind;
+    successMessage: string;
+  } | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
+
   const loadDetail = useCallback(async () => {
-    if (backendMode !== 'local_demo' || !selectedActivityHash) {
+    const isCurrent = beginRequest();
+    if (!isRepositoryReady || !selectedActivityHash) {
+      setRecord(null);
       setLoading(false);
       return;
     }
     setLoading(true);
     setError(null);
     try {
-      const [detail, allProfiles, mineFeed, followingFeed, communityFeed, commentList, zones] =
+      const zonesPromise = repository
+        .listPrivacyZones()
+        .then((zones) => zones.filter((z) => z.enabled).length)
+        .catch(() => 0); // locked vault: zone count unknown, never fatal for viewing
+
+      if (isNetwork) {
+        const detail = await repository.getActivity(selectedActivityHash);
+        if (!isCurrent()) return;
+        if (!detail) {
+          setRecord(null);
+          setError(
+            'This activity was not found. It may have been deleted, or your conductor has not received it from the network yet.',
+          );
+          return;
+        }
+        const hash = detail.record.meta.originalActionHash;
+        const isPublished = detail.record.entry.sharingStatus === 'published';
+        const [allProfiles, commentList, kudosList, versions, zoneCount] = await Promise.all([
+          repository.listProfiles(),
+          isPublished ? repository.listComments(hash) : Promise.resolve<CommentRecord[]>([]),
+          isPublished ? holochainRepository.getKudos(hash) : Promise.resolve<KudosLink[]>([]),
+          repository.getActivityHistory(hash).catch(() => [] as Array<HolochainRecord<ActivityEntry>>),
+          zonesPromise,
+        ]);
+        if (!isCurrent()) return;
+        setRecord(detail.record);
+        setPrivateData(detail.privateData);
+        setPrivateDataLocked(Boolean(detail.privateDataLocked));
+        setIsDemoData(false);
+        setComments(commentList);
+        setKudos(kudosList);
+        setHistory(versions);
+        setActivePrivacyZoneCount(zoneCount);
+        const pMap = new Map<string, HolochainRecord<AthleteProfileEntry>>();
+        allProfiles.forEach((p) => pMap.set(p.meta.author, p));
+        setProfilesByAgent(pMap);
+        return;
+      }
+
+      const [detail, allProfiles, mineFeed, followingFeed, communityFeed, commentList, zoneCount] =
         await Promise.all([
           repository.getActivity(selectedActivityHash),
           repository.listProfiles(),
@@ -145,8 +203,9 @@ export function ActivityDetailPage() {
           repository.getFeed('following'),
           repository.getFeed('community'),
           repository.listComments(selectedActivityHash),
-          repository.listPrivacyZones(),
+          zonesPromise,
         ]);
+      if (!isCurrent()) return;
 
       if (!detail) {
         setRecord(null);
@@ -159,7 +218,8 @@ export function ActivityDetailPage() {
       setPrivateDataLocked(Boolean(detail.privateDataLocked));
       setIsDemoData(Boolean(detail.isDemoData));
       setComments(commentList);
-      setActivePrivacyZoneCount(zones.filter((z) => z.enabled).length);
+      setHistory([]);
+      setActivePrivacyZoneCount(zoneCount);
 
       const pMap = new Map<string, HolochainRecord<AthleteProfileEntry>>();
       allProfiles.forEach((p) => pMap.set(p.meta.author, p));
@@ -171,11 +231,11 @@ export function ActivityDetailPage() {
       );
       setKudos(matchingFeed?.kudos ?? []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load activity details.');
+      if (isCurrent()) setError(userSafeMessage(err, 'Unable to load activity details.'));
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [backendMode, repository, selectedActivityHash]);
+  }, [beginRequest, holochainRepository, isNetwork, isRepositoryReady, repository, selectedActivityHash]);
 
   useEffect(() => {
     setMapViewMode('private');
@@ -189,6 +249,7 @@ export function ActivityDetailPage() {
 
   const rawPoints = useMemo(() => privateData?.rawGpsTrack ?? [], [privateData]);
   const publicRoutePoints = record?.entry.publicRoutePoints;
+  const publicRouteSegments = record?.entry.publicRouteSegments;
   const chartSeries = useMemo(() => computeTrackSeries(rawPoints, unit), [rawPoints, unit]);
   const splits = useMemo(() => computeSplits(rawPoints, unit), [rawPoints, unit]);
 
@@ -206,6 +267,12 @@ export function ActivityDetailPage() {
     }
     return publicRoutePoints ?? [];
   }, [canToggleMapPrivacy, mapViewMode, rawPoints, publicRoutePoints]);
+
+  // Masked public routes are drawn segment by segment (never joined across a privacy gap).
+  const overviewShowsPublicRoute =
+    (canToggleMapPrivacy && mapViewMode === 'public') || rawPoints.length < 2;
+  const overviewMapSegments = overviewShowsPublicRoute ? publicRouteSegments : undefined;
+  const analysisMapSegments = rawPoints.length < 2 ? publicRouteSegments : undefined;
 
   const analysisMapCoordinates = useMemo<Array<[number, number]>>(() => {
     if (rawPoints.length >= 2) {
@@ -291,49 +358,70 @@ export function ActivityDetailPage() {
     [chartSeries.length],
   );
 
-  const handleVisibilityChange = async (nextVis: ActivityVisibility) => {
+  const applyUpdate = async (
+    patch: Partial<ActivityEntry>,
+    successMessage: string,
+    confirmed = false,
+  ) => {
     if (!record) return;
+    const nextVisibility = patch.visibility ?? record.entry.visibility;
+    const dialog = requiredVisibilityDialog(backendMode, record.entry, nextVisibility);
+    if (dialog && !confirmed) {
+      setPendingUpdate({ patch, kind: dialog, successMessage });
+      return;
+    }
     try {
-      const updated = await repository.updateActivity(record.meta.originalActionHash, {
-        visibility: nextVis,
+      const updated = await repository.updateActivity(record.meta.originalActionHash, patch, {
+        confirmPublic: nextVisibility === 'public' && confirmed,
       });
       setRecord(updated);
-      showToast(
-        nextVis === 'private'
-          ? 'Visibility set to Private (Stored locally).'
-          : `Visibility updated to ${getVisibilityLabel(nextVis)}.`,
-      );
+      if (isNetwork && (nextVisibility === 'followers' || nextVisibility === 'club')) {
+        showToast(
+          `${getVisibilityLabel(nextVisibility)} sharing is not available yet — this activity is kept private.`,
+        );
+      } else {
+        showToast(successMessage);
+      }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to update visibility.');
+      showToast(userSafeMessage(err, 'Unable to update this activity.'));
     }
+  };
+
+  const confirmPendingUpdate = async () => {
+    if (!pendingUpdate) return;
+    setUpdateBusy(true);
+    try {
+      await applyUpdate(pendingUpdate.patch, pendingUpdate.successMessage, true);
+    } finally {
+      setUpdateBusy(false);
+      setPendingUpdate(null);
+    }
+  };
+
+  const handleVisibilityChange = async (nextVis: ActivityVisibility) => {
+    await applyUpdate(
+      { visibility: nextVis },
+      nextVis === 'private'
+        ? isNetwork
+          ? 'Visibility set to Private.'
+          : 'Visibility set to Private (Stored locally).'
+        : `Visibility updated to ${getVisibilityLabel(nextVis)}.`,
+    );
   };
 
   const handleTogglePrivacyField = async (
     field: 'hideBiometrics' | 'hideMap',
     nextValue: boolean,
   ) => {
-    if (!record) return;
-    try {
-      const updated = await repository.updateActivity(record.meta.originalActionHash, {
-        [field]: nextValue,
-      });
-      setRecord(updated);
-      if (field === 'hideBiometrics') {
-        showToast(
-          nextValue
-            ? 'Biometric metrics hidden from shared views.'
-            : 'Biometric metrics visible in shared views.',
-        );
-      } else {
-        showToast(
-          nextValue
-            ? 'Route map hidden from shared views (totals only).'
-            : 'Shared route map enabled for non-private views.',
-        );
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to update sharing setting.');
-    }
+    const message =
+      field === 'hideBiometrics'
+        ? nextValue
+          ? 'Biometric metrics hidden from shared views.'
+          : 'Biometric metrics visible in shared views.'
+        : nextValue
+          ? 'Route map hidden from shared views (totals only).'
+          : 'Shared route map enabled for non-private views.';
+    await applyUpdate({ [field]: nextValue }, message);
   };
 
   const handleToggleKudos = async () => {
@@ -342,7 +430,7 @@ export function ActivityDetailPage() {
       const updated = await repository.toggleKudos(record.meta.originalActionHash);
       setKudos(updated);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to toggle kudos.');
+      showToast(userSafeMessage(err, 'Unable to toggle kudos.'));
     }
   };
 
@@ -356,7 +444,7 @@ export function ActivityDetailPage() {
       setCommentBody('');
       showToast('Comment added.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Could not post comment.');
+      showToast(userSafeMessage(err, 'Could not post comment.'));
     } finally {
       setSubmittingComment(false);
     }
@@ -366,14 +454,32 @@ export function ActivityDetailPage() {
     if (!record) return;
     try {
       await repository.deleteActivity(record.meta.originalActionHash);
-      showToast('Activity deleted.');
+      showToast(
+        isNetwork
+          ? 'Activity deleted and withdrawn from feeds. Peers that already received it may keep a copy.'
+          : 'Activity deleted.',
+      );
       navigate('activities');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to delete activity.');
+      showToast(userSafeMessage(err, 'Unable to delete activity.'));
     }
   };
 
-  if (backendMode === 'holochain_network') {
+  const handleDeleteComment = async (comment: CommentRecord) => {
+    try {
+      await repository.deleteComment(comment.meta.originalActionHash);
+      setComments((prev) => prev.filter((c) => c.meta.originalActionHash !== comment.meta.originalActionHash));
+      showToast(
+        isNetwork
+          ? 'Comment deleted. Peers that already received it may keep a copy.'
+          : 'Comment deleted.',
+      );
+    } catch (err) {
+      showToast(userSafeMessage(err, 'Unable to delete comment.'));
+    }
+  };
+
+  if (!isRepositoryReady) {
     return (
       <div className="space-y-6">
         <button
@@ -426,9 +532,10 @@ export function ActivityDetailPage() {
   const authorProfile = profilesByAgent.get(meta.author) ?? null;
   const authorName = authorProfile?.entry.displayName ?? 'TrailMesh Athlete';
   const hasGivenKudos = Boolean(currentAgent && kudos.some((k) => k.author === currentAgent));
+  const socialAvailable = !isNetwork || entry.sharingStatus === 'published';
   const paceMode = isPaceSport(entry.activityType);
   const cadenceUnit = getCadenceUnit(entry.activityType);
-  const syncStatus = getHonestSyncStatus(entry.visibility, backendMode);
+  const syncStatus = getEntrySyncStatus(entry, backendMode);
   const distUnit = unit === 'metric' ? 'km' : 'mi';
   const eleUnit = unit === 'metric' ? 'm' : 'ft';
   const speedUnit = unit === 'metric' ? 'km/h' : 'mph';
@@ -456,6 +563,14 @@ export function ActivityDetailPage() {
 
   return (
     <div className="space-y-5">
+      <PublishConfirmDialog
+        open={pendingUpdate !== null}
+        kind={pendingUpdate?.kind ?? 'publish'}
+        entry={pendingUpdate ? { ...entry, ...pendingUpdate.patch } : null}
+        busy={updateBusy}
+        onConfirm={() => void confirmPendingUpdate()}
+        onCancel={() => setPendingUpdate(null)}
+      />
       {/* Top Breadcrumb & Owner Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <button
@@ -474,6 +589,7 @@ export function ActivityDetailPage() {
               <span className="sr-only">Activity visibility</span>
               <select
                 value={entry.visibility}
+                data-testid="activity-visibility-select"
                 onChange={(ev) => void handleVisibilityChange(ev.target.value as ActivityVisibility)}
                 className="bg-transparent text-[#0F172A] dark:text-[#F1F5F9] focus:outline-none cursor-pointer"
               >
@@ -488,6 +604,7 @@ export function ActivityDetailPage() {
             <button
               type="button"
               onClick={() => openEditActivityModal(record)}
+              data-testid="activity-edit"
               className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] dark:border-[#25313D] bg-white dark:bg-[#141C24] hover:border-[#FF6B35] px-3 py-1.5 text-xs font-medium text-[#0F172A] dark:text-[#F1F5F9] cursor-pointer"
             >
               <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
@@ -495,9 +612,11 @@ export function ActivityDetailPage() {
             </button>
 
             {confirmDelete ? (
-              <div className="inline-flex items-center gap-1.5">
+              <div className="inline-flex flex-wrap items-center gap-1.5">
+                {isNetwork && <DeletionRetentionNotice className="basis-full" />}
                 <button
                   type="button"
+                  data-testid="activity-delete-confirm"
                   onClick={() => void handleDelete()}
                   className="rounded-xl bg-red-600 hover:bg-red-700 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
                 >
@@ -515,6 +634,7 @@ export function ActivityDetailPage() {
               <button
                 type="button"
                 onClick={() => setConfirmDelete(true)}
+                data-testid="activity-delete"
                 className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/5 hover:bg-red-500/15 px-3 py-1.5 text-xs font-medium text-red-600 dark:text-red-400 cursor-pointer"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -775,6 +895,7 @@ export function ActivityDetailPage() {
             ) : (
               <ActivityRouteMap
                 coordinates={overviewMapCoordinates}
+                segments={overviewMapSegments}
                 theme={theme}
                 viewLabel={
                   canToggleMapPrivacy
@@ -845,6 +966,8 @@ export function ActivityDetailPage() {
                 <button
                   type="button"
                   onClick={() => void handleToggleKudos()}
+                  disabled={!socialAvailable}
+                  data-testid="kudos-button"
                   aria-pressed={hasGivenKudos}
                   className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-sm font-medium tabular-nums transition-colors cursor-pointer ${
                     hasGivenKudos
@@ -867,21 +990,44 @@ export function ActivityDetailPage() {
               </div>
             </div>
 
+            {!socialAvailable && (
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8]" data-testid="social-unavailable">
+                Kudos and comments are only available on published (public) activities. This
+                activity is private on your source chain.
+              </p>
+            )}
+
             {comments.length > 0 && (
-              <ul className="space-y-3">
+              <ul className="space-y-3" data-testid="comment-list">
                 {comments.map((comment) => {
                   const p = profilesByAgent.get(comment.meta.author);
                   const name = p?.entry.displayName ?? 'Athlete';
                   return (
-                    <li key={comment.meta.originalActionHash} className="flex items-start gap-3">
+                    <li key={comment.meta.originalActionHash} data-testid="comment-item" className="flex items-start gap-3">
                       <AthleteAvatar name={name} avatarUrl={p?.entry.avatarUrl} size="sm" />
                       <div className="flex-1 rounded-xl border border-[#E2E8F0] dark:border-[#25313D] bg-[#F8FAFC] dark:bg-[#0B1015] px-4 py-3">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                             {name}
                           </span>
-                          <span className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                          <span className="inline-flex items-center gap-2 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
                             {formatRelativeDate(comment.meta.createdAt)}
+                            {comment.meta.author === currentAgent && (
+                              <button
+                                type="button"
+                                data-testid="comment-delete"
+                                onClick={() => void handleDeleteComment(comment)}
+                                title={
+                                  isNetwork
+                                    ? 'Delete your comment (peers that already received it may keep a copy)'
+                                    : 'Delete your comment'
+                                }
+                                aria-label="Delete your comment"
+                                className="text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                              >
+                                Delete
+                              </button>
+                            )}
                           </span>
                         </div>
                         <p className="mt-1 text-sm text-[#334155] dark:text-[#CBD5E1] leading-relaxed">
@@ -894,7 +1040,8 @@ export function ActivityDetailPage() {
               </ul>
             )}
 
-            <form onSubmit={handleAddComment} className="flex items-center gap-2.5">
+            {socialAvailable && (
+            <form onSubmit={handleAddComment} data-testid="comment-form" className="flex items-center gap-2.5">
               <input
                 type="text"
                 value={commentBody}
@@ -912,7 +1059,35 @@ export function ActivityDetailPage() {
                 Post
               </button>
             </form>
+            )}
           </section>
+
+          {isNetwork && history.length > 1 && (
+            <section
+              data-testid="activity-history"
+              className="rounded-2xl border border-[#E2E8F0] dark:border-[#25313D] bg-white dark:bg-[#141C24] p-5 sm:p-6 space-y-3"
+            >
+              <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+                Version history ({history.length})
+              </h2>
+              <ol className="space-y-1.5 text-xs text-[#475569] dark:text-[#94A3B8]">
+                {history.map((v, idx) => (
+                  <li key={v.meta.actionHash} className="flex flex-wrap justify-between gap-2">
+                    <span>
+                      {idx === 0 ? 'Created' : `Revision ${idx}`} · {v.entry.title} ·{' '}
+                      {getVisibilityLabel(v.entry.visibility)}
+                    </span>
+                    <time dateTime={new Date(v.meta.updatedAt ?? v.meta.createdAt).toISOString()}>
+                      {new Date(idx === 0 ? v.meta.createdAt : (v.meta.updatedAt ?? v.meta.createdAt)).toLocaleString()}
+                    </time>
+                  </li>
+                ))}
+              </ol>
+              <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                Earlier versions of a published activity remain in the network&apos;s history.
+              </p>
+            </section>
+          )}
         </div>
       )}
 
@@ -934,6 +1109,7 @@ export function ActivityDetailPage() {
             <>
               <ActivityRouteMap
                 coordinates={analysisMapCoordinates}
+                segments={analysisMapSegments}
                 theme={theme}
                 highlightedCoord={highlightedCoord}
                 heightClass="h-[220px] sm:h-[260px]"
@@ -1552,6 +1728,7 @@ export function ActivityDetailPage() {
                     </div>
                     <RoutePolylineSvg
                       points={entry.publicRoutePoints}
+                      segments={entry.publicRouteSegments}
                       elevationProfile={entry.elevationProfile}
                       hiddenByPrivacy={Boolean(entry.hideMap)}
                       height={116}

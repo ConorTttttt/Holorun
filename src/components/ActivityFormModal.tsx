@@ -7,7 +7,6 @@ import {
   computeElevationSparkline,
   getActivityTypeLabel,
   getCadenceUnit,
-  getHonestSyncStatus,
   isCyclingSport,
 } from '../domain/analytics';
 import {
@@ -19,7 +18,13 @@ import {
   type PrivateActivityData,
 } from '../domain/types';
 import { generateSyntheticTrack, INTERNATIONAL_OUTDOOR_HUBS } from '../data/seed';
+import { maskRouteToSegments } from '../domain/privacyZones';
 import { useApp } from '../repositories/AppContext';
+import { getEntrySyncStatus } from './syncStatus';
+import { PublishConfirmDialog, type VisibilityDialogKind } from './PublishConfirmDialog';
+import { requiredVisibilityDialog } from './visibilityDialog';
+import { RestrictedSharingNotice } from './RestrictedSharingNotice';
+import { userSafeMessage } from '../holochain/errors';
 
 function toLocalDateTimeInput(timestampMs: number): string {
   const d = new Date(timestampMs);
@@ -38,6 +43,7 @@ export function ActivityFormModal() {
     showToast,
     backendMode,
     developerMode,
+    isRepositoryReady,
   } = useApp();
 
   const [title, setTitle] = useState('');
@@ -58,11 +64,18 @@ export function ActivityFormModal() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [pendingSave, setPendingSave] = useState<{
+    kind: VisibilityDialogKind;
+    entry: ActivityEntry;
+    privateData?: PrivateActivityData;
+    run: (confirmed: boolean) => Promise<void>;
+  } | null>(null);
 
   useEffect(() => {
     if (!activityModalOpen) return;
     setErrors({});
     setSubmitError(null);
+    setPendingSave(null);
 
     if (editingActivity) {
       const e = editingActivity.entry;
@@ -114,7 +127,7 @@ export function ActivityFormModal() {
 
   const showPowerField = isCyclingSport(activityType) || activityType === 'other';
   const cadenceUnit = getCadenceUnit(activityType);
-  const syncPreview = getHonestSyncStatus(visibility, backendMode);
+  const syncPreview = getEntrySyncStatus({ visibility }, backendMode);
 
   const validate = (): boolean => {
     const nextErrors: Record<string, string> = {};
@@ -204,7 +217,8 @@ export function ActivityFormModal() {
           Math.abs(prev.movingTimeSec - movingTimeSec) > 2;
 
         // Preserve PrivateActivityData untouched; flag editedTotals when headline stats diverge from GPS
-        await repository.updateActivity(editingActivity.meta.originalActionHash, {
+        const hash = editingActivity.meta.originalActionHash;
+        const patch: Partial<ActivityEntry> = {
           title: title.trim(),
           description: description.trim(),
           activityType,
@@ -220,10 +234,22 @@ export function ActivityFormModal() {
           avgCadenceRpm,
           visibility,
           editedTotals: prev.editedTotals || (hasRecordedGps && totalsChanged) || undefined,
-        });
-        showToast('Activity updated in local storage.');
+        };
+        const run = async (confirmed: boolean) => {
+          await repository.updateActivity(hash, patch, {
+            confirmPublic: confirmed && visibility === 'public',
+          });
+          showToast(savedMessage(visibility, true));
+        };
+        const dialog = requiredVisibilityDialog(backendMode, prev, visibility);
+        if (dialog) {
+          setPendingSave({ kind: dialog, entry: { ...prev, ...patch }, run });
+          return;
+        }
+        await run(false);
       } else {
         let publicRoutePoints: Array<[number, number]> | undefined;
+        let publicRouteSegments: Array<Array<[number, number]>> | undefined;
         let elevationProfile: number[] | undefined;
         let privateData: PrivateActivityData | undefined;
 
@@ -244,8 +270,16 @@ export function ActivityFormModal() {
             applyZonesToPublic: visibility !== 'private',
             rand: Math.random,
           });
+          // Masked segments + retained points: the public route never bridges a privacy gap
+          // and the sparkline never reflects masked samples (security review L1/L2).
+          const enabledZones =
+            visibility !== 'private' ? activeZones.filter((z) => z.enabled) : [];
+          const masked = maskRouteToSegments(synth.rawGpsTrack, enabledZones, {
+            maxTotalPoints: 96,
+          });
           publicRoutePoints = synth.publicRoutePoints;
-          elevationProfile = computeElevationSparkline(synth.rawGpsTrack, 24);
+          publicRouteSegments = masked.segments.length > 0 ? masked.segments : undefined;
+          elevationProfile = computeElevationSparkline(masked.retainedPoints, 24);
           privateData = {
             rawGpsTrack: synth.rawGpsTrack,
             originalFileName: `manual_route_${matchingHub.id}.gpx`,
@@ -272,21 +306,56 @@ export function ActivityFormModal() {
           sourceDevice: 'Manual Entry',
           visibility,
           publicRoutePoints,
+          publicRouteSegments,
           elevationProfile,
           syncState: visibility === 'private' ? 'local_private' : 'published_dht',
         };
 
-        await repository.createActivity(entry, privateData);
-        showToast(
-          visibility === 'private'
-            ? 'Private activity saved locally.'
-            : 'Activity logged and saved locally.',
-        );
+        const run = async (confirmed: boolean) => {
+          await repository.createActivity(entry, privateData, {
+            confirmPublic: confirmed && visibility === 'public',
+          });
+          showToast(savedMessage(visibility, false));
+        };
+        const dialog = requiredVisibilityDialog(backendMode, null, visibility);
+        if (dialog) {
+          setPendingSave({ kind: dialog, entry, privateData, run });
+          return;
+        }
+        await run(false);
       }
 
       closeActivityModal();
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Could not save activity.');
+      setSubmitError(userSafeMessage(err, 'Could not save activity.'));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const savedMessage = (vis: ActivityVisibility, isUpdate: boolean): string => {
+    if (backendMode === 'holochain_network') {
+      if (vis === 'public') return isUpdate ? 'Public activity updated on the network.' : 'Activity published to the network.';
+      if (vis === 'followers' || vis === 'club') {
+        return `${vis === 'club' ? 'Club' : 'Followers'} sharing is not available yet — saved as a private activity.`;
+      }
+      return isUpdate ? 'Private activity updated.' : 'Private activity saved to your source chain.';
+    }
+    if (isUpdate) return 'Activity updated in local storage.';
+    return vis === 'private' ? 'Private activity saved locally.' : 'Activity logged and saved locally.';
+  };
+
+  const confirmPendingSave = async () => {
+    if (!pendingSave) return;
+    setIsSubmitting(true);
+    setSubmitError(null);
+    try {
+      await pendingSave.run(true);
+      setPendingSave(null);
+      closeActivityModal();
+    } catch (err) {
+      setPendingSave(null);
+      setSubmitError(userSafeMessage(err, 'Could not save activity.'));
     } finally {
       setIsSubmitting(false);
     }
@@ -329,6 +398,15 @@ export function ActivityFormModal() {
       aria-modal="true"
       aria-labelledby="activity-modal-title"
     >
+      <PublishConfirmDialog
+        open={pendingSave !== null}
+        kind={pendingSave?.kind ?? 'publish'}
+        entry={pendingSave?.entry ?? null}
+        privateData={pendingSave?.privateData}
+        busy={isSubmitting}
+        onConfirm={() => void confirmPendingSave()}
+        onCancel={() => setPendingSave(null)}
+      />
       {/* Full-screen sheet on mobile with sticky header & sticky Save footer */}
       <div className="w-full sm:max-w-xl h-[100dvh] sm:h-auto sm:max-h-[90vh] flex flex-col rounded-none sm:rounded-2xl border-0 sm:border sm:border-[#CBD5E1] sm:dark:border-[#25313D] bg-white dark:bg-[#141C24] shadow-2xl overflow-hidden">
         {/* Sticky Header */}
@@ -359,9 +437,13 @@ export function ActivityFormModal() {
         <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0" noValidate>
           {/* Scrollable Body */}
           <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 sm:py-5 space-y-5">
-            {backendMode === 'holochain_network' && (
-              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-700 dark:text-amber-300">
-                Holochain Network Mode is disconnected. Submitting will return a conductor connection error unless you switch to Local Demo Mode.
+            {backendMode === 'holochain_network' && !isRepositoryReady && (
+              <div
+                data-testid="activity-form-disconnected"
+                className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-700 dark:text-amber-300"
+              >
+                Holochain Network Mode is not connected to your local conductor. Saving will fail
+                until the connection is restored (Settings → Reconnect).
               </div>
             )}
 
@@ -607,6 +689,7 @@ export function ActivityFormModal() {
                         key={opt.value}
                         type="button"
                         onClick={() => setVisibility(opt.value)}
+                        data-testid={`visibility-option-${opt.value}`}
                         aria-pressed={active}
                         className={`min-h-[40px] flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
                           active
@@ -622,10 +705,19 @@ export function ActivityFormModal() {
               </div>
               <p className="mt-1.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
                 Status: <strong className="font-medium text-[#0F172A] dark:text-[#F1F5F9]">{syncPreview.label}</strong>
-                {visibility === 'private'
-                  ? ' — stays exclusively on your device.'
-                  : ' — summary can be viewed in feeds while your private fitness data stays local.'}
+                {backendMode === 'holochain_network'
+                  ? visibility === 'public'
+                    ? ' — a sanitised summary is published; raw GPS and sensor samples stay on this device.'
+                    : ' — stored as a private entry on your source chain; nothing is shared.'
+                  : visibility === 'private'
+                    ? ' — stays exclusively on your device.'
+                    : ' — summary can be viewed in feeds while your private fitness data stays local.'}
               </p>
+              <RestrictedSharingNotice
+                visibility={visibility}
+                backendMode={backendMode}
+                wasPublished={editingActivity?.entry.sharingStatus === 'published'}
+              />
             </div>
 
             {/* Developer Mode Only: Optional Simulated GPS Track */}

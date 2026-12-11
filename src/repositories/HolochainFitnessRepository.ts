@@ -5,6 +5,7 @@ import type {
   AgentPubKeyB64,
   AthleteProfileEntry,
   ClubEntry,
+  ClubInput,
   CommentRecord,
   DemoHubMetadata,
   FeedItem,
@@ -15,69 +16,167 @@ import type {
   PrivacyZone,
   PrivateActivityData,
   RepositoryEvent,
+  RepositoryEventType,
   VaultSummary,
 } from '../domain/types';
-import type { FitnessRepository } from './FitnessRepository';
+import type { FitnessRepository, PublishOptions } from './FitnessRepository';
+import { HolochainConnection, type ConnectionInfo } from '../holochain/connection';
+import {
+  LIMITS,
+  type WireActivityRecord,
+  type WireActivityType,
+  type WireGetStrategy,
+  type ZomeFunctionKey,
+  type ZomeInput,
+  type ZomeOutput,
+} from '../holochain/contract';
+import { TrailMeshNetworkError, isConnectionFailure } from '../holochain/errors';
+import {
+  clubInputToWire,
+  fromActionHashB64,
+  fromAgentPubKeyB64,
+  isLocalChangeSignal,
+  isValidHashB64,
+  mapActivityRecord,
+  mapClubRecord,
+  mapCommentRecord,
+  mapKudos,
+  mapProfileRecord,
+  profileEntryToWire,
+  sanitisedSummaryToWire,
+  signalZomeToEventType,
+  toActionHashB64,
+  toAgentPubKeyB64,
+} from '../holochain/mappers';
+import { isVaultLockedError, openVaultPort, type VaultPort } from '../holochain/vaultPort';
+import {
+  buildPublicationPayload,
+  PublicationSanitiserError,
+  type PublicationReport,
+  type SanitisedSummary,
+} from '../privacy/publication';
+import { assertSafeOutgoingPayload } from '../privacy/outgoingGuard';
 
-export class HolochainNotConnectedError extends Error {
-  readonly code = 'HOLOCHAIN_NOT_CONNECTED';
-  readonly conductorUrl: string;
+const SIGNAL_COALESCE_MS = 250;
+const FEED_LIMIT = 50;
+const DISCOVERY_MAX_DAYS = 30;
 
-  constructor(conductorUrl: string, operation: string) {
-    super(
-      `Cannot execute "${operation}" in Holochain Network Mode: no live Holochain 0.7 conductor is connected at ${conductorUrl}. Switch back to Local Demo Mode or start a local conductor.`,
-    );
-    this.name = 'HolochainNotConnectedError';
-    this.conductorUrl = conductorUrl;
-  }
+export interface PublicationPreview {
+  summary: SanitisedSummary;
+  report: PublicationReport;
+  /** Privacy zones could not be read (vault locked): route publication is blocked. */
+  zonesUnavailable: boolean;
 }
 
-export class UnsupportedInBrowserPreviewError extends Error {
-  readonly code = 'UNSUPPORTED_IN_BROWSER_PREVIEW';
-
-  constructor(operation: string) {
-    super(
-      `"${operation}" requires a local Holochain 0.7 conductor running @holochain/client 0.21.0 and is unavailable in standalone browser preview.`,
-    );
-    this.name = 'UnsupportedInBrowserPreviewError';
-  }
+function chunk<T>(items: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
 }
 
-const CONDUCTOR_URL_STORAGE_KEY = 'trailmesh_conductor_url';
-const DEFAULT_CONDUCTOR_URL = 'ws://localhost:8888';
+function utf8Bytes(s: string): number {
+  return new TextEncoder().encode(s).length;
+}
+
+function hasRouteData(entry: ActivityEntry, privateData?: PrivateActivityData): boolean {
+  if (entry.hideMap) return false;
+  return (
+    (privateData?.rawGpsTrack?.length ?? 0) >= 2 ||
+    (entry.publicRouteSegments?.some((s) => s.length >= 2) ?? false) ||
+    (entry.publicRoutePoints?.length ?? 0) >= 2
+  );
+}
 
 /**
- * Architectural Holochain 0.7 repository stub targeting `@holochain/client` (0.21.0).
+ * Holochain Network Mode repository (`@holochain/client` 0.21.2).
  *
  * Honesty contract:
- * - Never silently falls back to Local Demo Mode data.
- * - Reports an accurate disconnected NetworkStatus unless a real conductor session exists.
- * - Throws explicit typed errors when zome calls are attempted without a live conductor.
+ * - Every record, hash and author comes from the conductor; nothing is fabricated.
+ * - Never falls back to Local Demo data; operations fail with typed `TrailMeshNetworkError`s.
+ * - Raw telemetry goes only to the device-local NetworkVault, keyed by original action hash.
+ * - Every outgoing payload passes `assertSafeOutgoingPayload` before `callZome`.
  */
 export class HolochainFitnessRepository implements FitnessRepository {
-  private conductorUrl: string;
+  readonly connection = new HolochainConnection();
   private listeners = new Set<(event: RepositoryEvent) => void>();
+  private vault: VaultPort | null = null;
+  private vaultKey: string | null = null;
+  private vaultPromise: Promise<VaultPort> | null = null;
+  private observedRemoteAuthors = new Set<string>();
+  private identityKey: string | null = null;
+  private pendingSignalTypes = new Set<RepositoryEventType>();
+  private signalTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastState: ConnectionInfo['state'] = 'idle';
 
-  constructor(initialConductorUrl?: string) {
-    const saved =
-      typeof window !== 'undefined'
-        ? window.localStorage.getItem(CONDUCTOR_URL_STORAGE_KEY)
-        : null;
-    this.conductorUrl = initialConductorUrl ?? saved ?? DEFAULT_CONDUCTOR_URL;
+  constructor() {
+    this.connection.addListener({
+      onStateChange: (info) => this.handleConnectionChange(info),
+      onSignal: (_zome, payload) => this.handleSignal(payload),
+    });
   }
 
-  getConductorUrl(): string {
-    return this.conductorUrl;
+  // ------------------------------------------------------------ connection ---
+
+  /** Connects (or switches identity) to the given dev-runtime agent label. */
+  async connect(agentLabel: string): Promise<void> {
+    await this.connection.connect(agentLabel);
   }
 
-  setConductorUrl(url: string): void {
-    const cleaned = url.trim() || DEFAULT_CONDUCTOR_URL;
-    this.conductorUrl = cleaned;
-    if (typeof window !== 'undefined') {
-      window.localStorage.setItem(CONDUCTOR_URL_STORAGE_KEY, cleaned);
+  async reconnect(): Promise<void> {
+    await this.connection.reconnect();
+  }
+
+  disconnect(): void {
+    this.connection.close();
+  }
+
+  getConnectionInfo(): ConnectionInfo {
+    return this.connection.getInfo();
+  }
+
+  private handleConnectionChange(info: ConnectionInfo): void {
+    const identity = info.agentPubKey && info.dnaHash ? `${info.dnaHash}/${info.agentPubKey}` : null;
+    if (info.state === 'connected' && identity !== this.identityKey) {
+      this.identityKey = identity;
+      this.observedRemoteAuthors.clear();
+      this.closeVault();
     }
-    const event: RepositoryEvent = { type: 'network_changed', timestamp: Date.now() };
-    this.listeners.forEach((listener) => listener(event));
+    if (info.state === 'idle') {
+      this.identityKey = null;
+      this.observedRemoteAuthors.clear();
+      this.closeVault();
+    }
+    const stateChanged = info.state !== this.lastState;
+    this.lastState = info.state;
+    this.emit('network_changed');
+    if (stateChanged && info.state === 'connected') {
+      this.emit('activities_changed');
+    }
+  }
+
+  private handleSignal(payload: unknown): void {
+    if (!isLocalChangeSignal(payload)) return;
+    const type = signalZomeToEventType(payload.zome);
+    if (!type) return;
+    this.pendingSignalTypes.add(type);
+    if (this.signalTimer) return;
+    this.signalTimer = setTimeout(() => {
+      this.signalTimer = null;
+      const types = [...this.pendingSignalTypes];
+      this.pendingSignalTypes.clear();
+      types.forEach((t) => this.emit(t));
+    }, SIGNAL_COALESCE_MS);
+  }
+
+  private emit(type: RepositoryEventType): void {
+    const event: RepositoryEvent = { type, timestamp: Date.now() };
+    this.listeners.forEach((listener) => {
+      try {
+        listener(event);
+      } catch {
+        // isolate subscriber errors
+      }
+    });
   }
 
   subscribe(listener: (event: RepositoryEvent) => void): () => void {
@@ -87,14 +186,603 @@ export class HolochainFitnessRepository implements FitnessRepository {
     };
   }
 
+  private requireIdentity(): { agent: AgentPubKeyB64; dnaHash: string; generation: number } {
+    const info = this.connection.getInfo();
+    if (info.state !== 'connected' || !info.agentPubKey || !info.dnaHash) {
+      throw new TrailMeshNetworkError('NOT_CONNECTED');
+    }
+    return { agent: info.agentPubKey as AgentPubKeyB64, dnaHash: info.dnaHash, generation: info.generation };
+  }
+
+  private assertGeneration(generation: number): void {
+    if (this.connection.getGeneration() !== generation) {
+      throw new TrailMeshNetworkError('NOT_CONNECTED');
+    }
+  }
+
+  /** Every zome call goes through here: outgoing privacy guard, then the typed call. */
+  private async call<K extends ZomeFunctionKey>(key: K, payload: ZomeInput<K>): Promise<ZomeOutput<K>> {
+    assertSafeOutgoingPayload(key, payload);
+    return this.connection.call(key, payload);
+  }
+
+  private observe(authors: Iterable<string>): void {
+    const self = this.connection.getInfo().agentPubKey;
+    for (const a of authors) if (a && a !== self) this.observedRemoteAuthors.add(a);
+  }
+
+  private mapActivities(records: WireActivityRecord[]): Array<HolochainRecord<ActivityEntry>> {
+    const mapped = records.map(mapActivityRecord);
+    this.observe(mapped.map((r) => r.meta.author));
+    return mapped;
+  }
+
+  // ------------------------------------------------------------------ vault ---
+
+  private closeVault(): void {
+    this.vault?.close();
+    this.vault = null;
+    this.vaultKey = null;
+    this.vaultPromise = null;
+  }
+
+  private async getVault(): Promise<VaultPort> {
+    const { agent, dnaHash } = this.requireIdentity();
+    const key = `${dnaHash}/${agent}`;
+    if (this.vault && this.vaultKey === key) return this.vault;
+    if (this.vaultPromise && this.vaultKey === key) return this.vaultPromise;
+    this.closeVault();
+    this.vaultKey = key;
+    const p = openVaultPort({ dnaHash, agentPubKey: agent }).then((v) => {
+      if (this.vaultKey !== key) {
+        v.close();
+        throw new TrailMeshNetworkError('NOT_CONNECTED');
+      }
+      this.vault = v;
+      return v;
+    });
+    this.vaultPromise = p;
+    p.catch(() => {
+      if (this.vaultPromise === p) {
+        this.vaultPromise = null;
+        this.vaultKey = null;
+      }
+    });
+    return p;
+  }
+
+  /** Current zones, or null when the vault is locked (fail closed for routes). */
+  private async readZones(vault: VaultPort): Promise<PrivacyZone[] | null> {
+    try {
+      return await vault.listPrivacyZones();
+    } catch (err) {
+      if (isVaultLockedError(err)) return null;
+      throw err;
+    }
+  }
+
+  private async buildSummary(
+    vault: VaultPort,
+    entry: ActivityEntry,
+    privateData?: PrivateActivityData,
+  ): Promise<PublicationPreview> {
+    const zones = await this.readZones(vault);
+    if (zones === null && hasRouteData(entry, privateData)) {
+      // Never compute a route against an empty zone list because the vault is locked.
+      throw new TrailMeshNetworkError('VAULT_LOCKED');
+    }
+    try {
+      const { summary, report } = buildPublicationPayload(entry, {
+        rawTrack: privateData?.rawGpsTrack,
+        zones: zones ?? [],
+      });
+      return { summary, report, zonesUnavailable: zones === null };
+    } catch (err) {
+      if (err instanceof PublicationSanitiserError) {
+        throw new TrailMeshNetworkError('INVALID_INPUT', err.message);
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Shows exactly what would be sent for `entry` (used by the publication confirmation
+   * dialog). Throws VAULT_LOCKED when a route would be included but zones are unreadable.
+   */
+  async previewPublication(entry: ActivityEntry, privateData?: PrivateActivityData): Promise<PublicationPreview> {
+    const vault = await this.getVault();
+    return this.buildSummary(vault, entry, privateData);
+  }
+
+  // --------------------------------------------------------------- identity ---
+
+  async getCurrentAgent(): Promise<AgentPubKeyB64> {
+    await this.connection.ready();
+    return this.requireIdentity().agent;
+  }
+
+  async getProfile(
+    agent: AgentPubKeyB64,
+    strategy?: GetStrategy,
+  ): Promise<HolochainRecord<AthleteProfileEntry> | null> {
+    const { agent: self, generation } = this.requireIdentity();
+    const rec =
+      agent === self
+        ? await this.call('profiles.get_my_profile', null)
+        : await this.call('profiles.get_profile', {
+            agent: fromAgentPubKeyB64(agent),
+            strategy: (strategy ?? 'network') as WireGetStrategy,
+          });
+    this.assertGeneration(generation);
+    if (!rec) return null;
+    const mapped = mapProfileRecord(rec);
+    this.observe([mapped.meta.author]);
+    return mapped;
+  }
+
+  async updateProfile(entry: AthleteProfileEntry): Promise<HolochainRecord<AthleteProfileEntry>> {
+    const { generation } = this.requireIdentity();
+    if (!entry.displayName.trim()) throw new TrailMeshNetworkError('INVALID_INPUT', 'Display name is required.');
+    const rec = await this.call('profiles.upsert_profile', profileEntryToWire(entry));
+    this.assertGeneration(generation);
+    this.emit('profile_changed');
+    return mapProfileRecord(rec);
+  }
+
+  // ------------------------------------------------------------- activities ---
+
+  private clubHashOrNull(entry: ActivityEntry): Uint8Array | null {
+    if (entry.visibility !== 'club' || !entry.clubId) return null;
+    return isValidHashB64(entry.clubId, 'action') ? fromActionHashB64(entry.clubId) : null;
+  }
+
+  async createActivity(
+    entry: ActivityEntry,
+    privateData?: PrivateActivityData,
+    options?: PublishOptions,
+  ): Promise<HolochainRecord<ActivityEntry>> {
+    const { generation } = this.requireIdentity();
+    const isPublic = entry.visibility === 'public';
+    if (isPublic && options?.confirmPublic !== true) {
+      throw new TrailMeshNetworkError('CONFIRMATION_REQUIRED');
+    }
+    const vault = await this.getVault();
+    if (privateData && (await vault.isLocked())) throw new TrailMeshNetworkError('VAULT_LOCKED');
+    const { summary } = await this.buildSummary(vault, entry, privateData);
+
+    // Security review L6: write the telemetry to the vault BEFORE the zome commit (under a
+    // pending local key), so a locked/unwritable vault aborts the save with nothing published,
+    // and a post-commit failure can never lose the telemetry. The pending key is local-only.
+    let pendingKey: ActionHashB64 | null = null;
+    if (privateData) {
+      // Local vault row key only (never sent, never shown as a record identity). The `pending:`
+      // prefix cannot collide with a real `u…` action hash.
+      pendingKey = `pending:${crypto.randomUUID()}` as unknown as ActionHashB64;
+      try {
+        await vault.putTelemetry(pendingKey, privateData);
+      } catch (err) {
+        if (isVaultLockedError(err)) throw new TrailMeshNetworkError('VAULT_LOCKED');
+        throw new TrailMeshNetworkError(
+          'CONDUCTOR_ERROR',
+          'Your private telemetry could not be stored in the Personal Data Vault. Nothing was published.',
+        );
+      }
+    }
+
+    let rec: WireActivityRecord;
+    try {
+      rec = await this.call('activities.create_activity', {
+        summary: sanitisedSummaryToWire(summary),
+        visibility: entry.visibility,
+        club_hash: this.clubHashOrNull(entry),
+        confirm_public: isPublic && options?.confirmPublic === true,
+      });
+    } catch (err) {
+      // Definite rejection: nothing was committed, so drop the pending copy. If the outcome is
+      // unknown (timeout / lost connection) the pending copy is KEPT so telemetry is never lost.
+      const outcomeUnknown =
+        err instanceof TrailMeshNetworkError &&
+        (isConnectionFailure(err.code) || err.code === 'NOT_CONNECTED');
+      if (pendingKey && !outcomeUnknown) {
+        await vault.deleteTelemetry(pendingKey).catch(() => undefined);
+      }
+      throw err;
+    }
+    const mapped = mapActivityRecord(rec);
+    if (pendingKey) {
+      const target = mapped.meta.originalActionHash;
+      try {
+        await vault.moveTelemetry(pendingKey, target);
+      } catch {
+        try {
+          await vault.putTelemetry(target, privateData as PrivateActivityData);
+          await vault.deleteTelemetry(pendingKey).catch(() => undefined);
+        } catch {
+          this.emit('activities_changed');
+          throw new TrailMeshNetworkError(
+            'CONDUCTOR_ERROR',
+            'The activity was saved, but its private telemetry could not be linked to it. The telemetry is kept in your vault under a pending entry.',
+          );
+        }
+      }
+    }
+    this.assertGeneration(generation);
+    this.emit('activities_changed');
+    this.emit('vault_changed');
+    return mapped;
+  }
+
+  async resolveActivityIdentity(originalActionHash: ActionHashB64): Promise<ActionHashB64> {
+    try {
+      const vault = await this.getVault();
+      return await vault.resolveIdentity(originalActionHash);
+    } catch (err) {
+      if (err instanceof TrailMeshNetworkError) throw err;
+      return originalActionHash;
+    }
+  }
+
+  async getActivity(
+    originalActionHash: ActionHashB64,
+    strategy?: GetStrategy,
+  ): Promise<{
+    record: HolochainRecord<ActivityEntry>;
+    privateData?: PrivateActivityData;
+    privateDataLocked?: boolean;
+    isDemoData?: boolean;
+  } | null> {
+    const { agent: self, generation } = this.requireIdentity();
+    const resolved = await this.resolveActivityIdentity(originalActionHash);
+    const rec = await this.call('activities.get_activity', {
+      original_action_hash: fromActionHashB64(resolved),
+      strategy: (strategy ?? 'network') as WireGetStrategy,
+    });
+    this.assertGeneration(generation);
+    if (!rec) return null;
+    const record = mapActivityRecord(rec);
+    this.observe([record.meta.author]);
+    if (record.meta.author !== self) {
+      return { record, isDemoData: false };
+    }
+    const vault = await this.getVault();
+    const telemetry = await vault.getTelemetry(record.meta.originalActionHash);
+    this.assertGeneration(generation);
+    return {
+      record,
+      privateData: telemetry.data ?? undefined,
+      privateDataLocked: telemetry.locked,
+      isDemoData: false,
+    };
+  }
+
+  async listActivities(
+    filter?: ActivityFilter,
+    strategy?: GetStrategy,
+  ): Promise<Array<HolochainRecord<ActivityEntry>>> {
+    const { agent: self, generation } = this.requireIdentity();
+    const activityType: WireActivityType | null =
+      filter?.activityType && filter.activityType !== 'all' ? (filter.activityType as WireActivityType) : null;
+    let records: Array<HolochainRecord<ActivityEntry>>;
+    if (filter?.author && filter.author !== self) {
+      const raw = await this.call('activities.list_activities_by_author', {
+        author: fromAgentPubKeyB64(filter.author),
+        activity_type: activityType,
+        before: null,
+        limit: LIMITS.pageLimitMax,
+        strategy: (strategy ?? 'network') as WireGetStrategy,
+      });
+      records = this.mapActivities(raw);
+    } else {
+      const raw = await this.call('activities.list_my_activities', { activity_type: activityType });
+      records = this.mapActivities(raw);
+    }
+    this.assertGeneration(generation);
+    const query = filter?.search?.trim().toLowerCase();
+    return records
+      .filter((r) => {
+        const vis = r.entry.visibility;
+        if (filter?.visibility && filter.visibility !== 'all' && vis !== filter.visibility) return false;
+        if (filter?.excludePrivate && r.entry.sharingStatus !== 'published') return false;
+        if (query) {
+          const hay = `${r.entry.title} ${r.entry.description} ${r.entry.sourceDevice ?? ''}`.toLowerCase();
+          if (!hay.includes(query)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => b.entry.startedAt - a.entry.startedAt);
+  }
+
+  async getActivityHistory(originalActionHash: ActionHashB64): Promise<Array<HolochainRecord<ActivityEntry>>> {
+    const { generation } = this.requireIdentity();
+    const resolved = await this.resolveActivityIdentity(originalActionHash);
+    const raw = await this.call('activities.get_activity_history', fromActionHashB64(resolved));
+    this.assertGeneration(generation);
+    return this.mapActivities(raw);
+  }
+
+  async updateActivity(
+    originalActionHash: ActionHashB64,
+    patch: Partial<ActivityEntry>,
+    options?: PublishOptions,
+  ): Promise<HolochainRecord<ActivityEntry>> {
+    const { agent: self, generation } = this.requireIdentity();
+    const resolved = await this.resolveActivityIdentity(originalActionHash);
+    const current = await this.call('activities.get_activity', {
+      original_action_hash: fromActionHashB64(resolved),
+      strategy: 'network',
+    });
+    this.assertGeneration(generation);
+    if (!current) throw new TrailMeshNetworkError('NOT_FOUND');
+    const existing = mapActivityRecord(current);
+    if (existing.meta.author !== self) throw new TrailMeshNetworkError('NOT_AUTHOR');
+
+    const merged: ActivityEntry = { ...existing.entry, ...patch };
+    // Server-derived fields are never taken from the patch.
+    delete merged.sharingStatus;
+    const isPublic = merged.visibility === 'public';
+    if (isPublic && options?.confirmPublic !== true) {
+      throw new TrailMeshNetworkError('CONFIRMATION_REQUIRED');
+    }
+    const vault = await this.getVault();
+    const { summary } = await this.buildSummary(vault, merged);
+
+    const out = await this.call('activities.update_activity', {
+      original_action_hash: fromActionHashB64(resolved),
+      previous_action_hash: fromActionHashB64(existing.meta.actionHash),
+      summary: sanitisedSummaryToWire(summary),
+      visibility: merged.visibility,
+      club_hash: this.clubHashOrNull(merged),
+      confirm_public: isPublic && options?.confirmPublic === true,
+    });
+    this.assertGeneration(generation);
+    const updated = mapActivityRecord(out.record);
+    if (out.replaced_original_action_hash) {
+      // Visibility class changed: the record has a new identity. Carry the private telemetry
+      // over and remember the redirect so old links resolve.
+      const oldHash = resolved;
+      const newHash = updated.meta.originalActionHash;
+      try {
+        await vault.moveTelemetry(oldHash, newHash);
+      } catch (err) {
+        if (!isVaultLockedError(err)) throw err;
+      }
+      await vault.setIdentityRedirect(oldHash, newHash);
+      if (originalActionHash !== oldHash) await vault.setIdentityRedirect(originalActionHash, newHash);
+      this.emit('vault_changed');
+    }
+    this.emit('activities_changed');
+    return updated;
+  }
+
+  async deleteActivity(originalActionHash: ActionHashB64): Promise<void> {
+    const { generation } = this.requireIdentity();
+    const resolved = await this.resolveActivityIdentity(originalActionHash);
+    await this.call('activities.delete_activity', fromActionHashB64(resolved));
+    this.assertGeneration(generation);
+    try {
+      const vault = await this.getVault();
+      await vault.deleteTelemetry(resolved);
+    } catch {
+      // The network record is withdrawn; local telemetry cleanup can be retried from the vault.
+    }
+    this.emit('activities_changed');
+    this.emit('vault_changed');
+  }
+
+  async deletePrivateActivityData(originalActionHash: ActionHashB64): Promise<void> {
+    this.requireIdentity();
+    const resolved = await this.resolveActivityIdentity(originalActionHash);
+    const vault = await this.getVault();
+    await vault.deleteTelemetry(resolved);
+    this.emit('vault_changed');
+    this.emit('activities_changed');
+  }
+
+  // ------------------------------------------------------------------- feeds ---
+
+  async getFeed(scope: 'following' | 'community' | 'mine'): Promise<FeedItem[]> {
+    const { generation } = this.requireIdentity();
+    let raw: WireActivityRecord[];
+    if (scope === 'mine') {
+      raw = await this.call('activities.list_my_activities', { activity_type: null });
+    } else if (scope === 'following') {
+      raw = await this.call('social.get_following_feed', { before: null, limit: FEED_LIMIT });
+    } else {
+      const page = await this.call('activities.list_recent_public_activities', {
+        before: null,
+        max_days: DISCOVERY_MAX_DAYS,
+        limit: FEED_LIMIT,
+        activity_type: null,
+        strategy: 'network',
+      });
+      raw = page.items;
+    }
+    const records = this.mapActivities(raw).sort((a, b) => b.entry.startedAt - a.entry.startedAt);
+
+    const publicHashes = records
+      .filter((r) => r.entry.sharingStatus === 'published')
+      .map((r) => r.meta.originalActionHash);
+    const social = new Map<string, { kudos: KudosLink[]; commentCount: number }>();
+    for (const part of chunk(publicHashes, LIMITS.batchMax)) {
+      const summaries = await this.call('social.get_social_summaries', part.map((h) => fromActionHashB64(h)));
+      for (const s of summaries) {
+        const activityHash = toActionHashB64(s.activity_hash);
+        social.set(activityHash, { kudos: mapKudos(activityHash, s.kudos), commentCount: s.comment_count });
+      }
+    }
+
+    const authors = [...new Set(records.map((r) => r.meta.author))];
+    const profiles = new Map<string, HolochainRecord<AthleteProfileEntry>>();
+    for (const part of chunk(authors, LIMITS.batchMax)) {
+      const recs = await this.call('profiles.get_profiles', part.map((a) => fromAgentPubKeyB64(a)));
+      recs.map(mapProfileRecord).forEach((p) => profiles.set(p.meta.author, p));
+    }
+    this.assertGeneration(generation);
+
+    return records.map((record) => {
+      const s = social.get(record.meta.originalActionHash);
+      return {
+        record,
+        authorProfile: profiles.get(record.meta.author) ?? null,
+        kudos: s?.kudos ?? [],
+        commentCount: s?.commentCount ?? 0,
+        isDemoData: false,
+      };
+    });
+  }
+
+  // ------------------------------------------------------------------ social ---
+
+  async toggleKudos(activityHash: ActionHashB64): Promise<KudosLink[]> {
+    const { agent: self, generation } = this.requireIdentity();
+    const target = fromActionHashB64(activityHash);
+    const current = mapKudos(activityHash, await this.call('social.get_kudos', target));
+    const mine = current.some((k) => k.author === self);
+    const next = mine
+      ? await this.call('social.remove_kudos', target)
+      : await this.call('social.add_kudos', target);
+    this.assertGeneration(generation);
+    this.emit('social_changed');
+    return mapKudos(activityHash, next);
+  }
+
+  /** Network Mode extra (not in FitnessRepository): kudos for one published activity. */
+  async getKudos(activityHash: ActionHashB64): Promise<KudosLink[]> {
+    const { generation } = this.requireIdentity();
+    const raw = await this.call('social.get_kudos', fromActionHashB64(activityHash));
+    this.assertGeneration(generation);
+    return mapKudos(activityHash, raw);
+  }
+
+  async listComments(activityHash: ActionHashB64): Promise<CommentRecord[]> {
+    const { generation } = this.requireIdentity();
+    const raw = await this.call('social.list_comments', fromActionHashB64(activityHash));
+    this.assertGeneration(generation);
+    const mapped = raw.map(mapCommentRecord).sort((a, b) => a.meta.createdAt - b.meta.createdAt);
+    this.observe(mapped.map((c) => c.meta.author));
+    return mapped;
+  }
+
+  async addComment(activityHash: ActionHashB64, body: string): Promise<CommentRecord> {
+    const { generation } = this.requireIdentity();
+    const trimmed = body.trim();
+    if (!trimmed || utf8Bytes(trimmed) > LIMITS.commentMaxBytes) {
+      throw new TrailMeshNetworkError('INVALID_INPUT', `Comments must be 1–${LIMITS.commentMaxBytes} bytes.`);
+    }
+    const rec = await this.call('social.add_comment', {
+      activity_hash: fromActionHashB64(activityHash),
+      body: trimmed,
+    });
+    this.assertGeneration(generation);
+    this.emit('social_changed');
+    return mapCommentRecord(rec);
+  }
+
+  async deleteComment(commentHash: ActionHashB64): Promise<void> {
+    const { generation } = this.requireIdentity();
+    await this.call('social.delete_comment', fromActionHashB64(commentHash));
+    this.assertGeneration(generation);
+    this.emit('social_changed');
+  }
+
+  async toggleFollow(targetAgent: AgentPubKeyB64): Promise<boolean> {
+    const { agent: self, generation } = this.requireIdentity();
+    if (targetAgent === self) throw new TrailMeshNetworkError('SELF_FOLLOW');
+    const target = fromAgentPubKeyB64(targetAgent);
+    const following = (await this.call('social.get_following', fromAgentPubKeyB64(self))).map(toAgentPubKeyB64);
+    const isFollowing = following.includes(targetAgent);
+    if (isFollowing) {
+      await this.call('social.unfollow', target);
+    } else {
+      await this.call('social.follow', target);
+    }
+    this.assertGeneration(generation);
+    this.emit('social_changed');
+    return !isFollowing;
+  }
+
+  async listFollowing(agent: AgentPubKeyB64): Promise<AgentPubKeyB64[]> {
+    const { generation } = this.requireIdentity();
+    const raw = await this.call('social.get_following', fromAgentPubKeyB64(agent));
+    this.assertGeneration(generation);
+    return raw.map(toAgentPubKeyB64);
+  }
+
+  async listFollowers(agent: AgentPubKeyB64): Promise<AgentPubKeyB64[]> {
+    const { generation } = this.requireIdentity();
+    const raw = await this.call('social.get_followers', fromAgentPubKeyB64(agent));
+    this.assertGeneration(generation);
+    return raw.map(toAgentPubKeyB64);
+  }
+
+  async listProfiles(): Promise<Array<HolochainRecord<AthleteProfileEntry>>> {
+    const { generation } = this.requireIdentity();
+    const raw = await this.call('profiles.list_profiles', { limit: LIMITS.directoryLimitMax });
+    this.assertGeneration(generation);
+    const mapped = raw.map(mapProfileRecord);
+    this.observe(mapped.map((p) => p.meta.author));
+    return mapped;
+  }
+
+  // ------------------------------------------------------------------- clubs ---
+
+  async listClubs(): Promise<Array<HolochainRecord<ClubEntry>>> {
+    const { generation } = this.requireIdentity();
+    const raw = await this.call('clubs.list_clubs', { limit: LIMITS.directoryLimitMax });
+    this.assertGeneration(generation);
+    const mapped = raw.map(mapClubRecord);
+    this.observe(mapped.map((c) => c.meta.author));
+    return mapped;
+  }
+
+  async createClub(input: ClubInput): Promise<HolochainRecord<ClubEntry>> {
+    const { generation } = this.requireIdentity();
+    if (!input.name.trim()) throw new TrailMeshNetworkError('INVALID_INPUT', 'Club name is required.');
+    const rec = await this.call('clubs.create_club', clubInputToWire(input));
+    this.assertGeneration(generation);
+    this.emit('clubs_changed');
+    return mapClubRecord(rec);
+  }
+
+  async joinClub(clubHash: ActionHashB64): Promise<HolochainRecord<ClubEntry>> {
+    const { generation } = this.requireIdentity();
+    const rec = await this.call('clubs.join_club', fromActionHashB64(clubHash));
+    this.assertGeneration(generation);
+    this.emit('clubs_changed');
+    return mapClubRecord(rec);
+  }
+
+  async leaveClub(clubHash: ActionHashB64): Promise<HolochainRecord<ClubEntry>> {
+    const { generation } = this.requireIdentity();
+    const rec = await this.call('clubs.leave_club', fromActionHashB64(clubHash));
+    this.assertGeneration(generation);
+    this.emit('clubs_changed');
+    return mapClubRecord(rec);
+  }
+
+  // ------------------------------------------------------------------ status ---
+
   async getNetworkStatus(): Promise<NetworkStatus> {
+    const info = this.connection.getInfo();
+    const connected = info.state === 'connected';
     return {
       mode: 'holochain_network',
-      connected: false,
-      conductorUrl: this.conductorUrl,
-      agentPubKey: undefined,
+      connected,
+      conductorUrl: info.appWebsocketUrl ?? '/__trailmesh/session',
+      agentPubKey: connected ? (info.agentPubKey as AgentPubKeyB64 | undefined) : undefined,
       localDemoId: 'none',
-      lastError: `No live Holochain 0.7 conductor detected at ${this.conductorUrl}. Connect a local conductor running the TrailMesh hApp DNA (via @holochain/client 0.21.0) to enable peer-to-peer synchronisation.`,
+      lastError: info.lastErrorCode ? new TrailMeshNetworkError(info.lastErrorCode).message : undefined,
+      connectionState: info.state,
+      lastErrorCode: info.lastErrorCode,
+      appWebsocketUrl: info.appWebsocketUrl,
+      installedAppId: info.installedAppId,
+      roleName: info.roleName,
+      dnaHash: info.dnaHash,
+      runtimeAgentLabel: info.agentLabel,
+      appCompatible: info.appCompatible,
+      lastConnectedAt: info.lastConnectedAt,
+      lastActivityAt: info.lastActivityAt,
+      observedRemoteAuthors: connected ? this.observedRemoteAuthors.size : undefined,
     };
   }
 
@@ -102,127 +790,71 @@ export class HolochainFitnessRepository implements FitnessRepository {
     return null;
   }
 
-  async getCurrentAgent(): Promise<AgentPubKeyB64> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'getCurrentAgent');
+  async resetDemoData(): Promise<void> {
+    throw new TrailMeshNetworkError('UNSUPPORTED_OPERATION', 'Demo data reset is only available in Local Demo Mode.');
   }
 
-  async getProfile(
-    _agent: AgentPubKeyB64,
-    _strategy?: GetStrategy,
-  ): Promise<HolochainRecord<AthleteProfileEntry> | null> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'getProfile');
-  }
-
-  async updateProfile(_entry: AthleteProfileEntry): Promise<HolochainRecord<AthleteProfileEntry>> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'updateProfile');
-  }
-
-  async createActivity(
-    _entry: ActivityEntry,
-    _privateData?: PrivateActivityData,
-  ): Promise<HolochainRecord<ActivityEntry>> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'createActivity');
-  }
-
-  async getActivity(
-    _originalActionHash: ActionHashB64,
-    _strategy?: GetStrategy,
-  ): Promise<{
-    record: HolochainRecord<ActivityEntry>;
-    privateData?: PrivateActivityData;
-    privateDataLocked?: boolean;
-    isDemoData?: boolean;
-  } | null> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'getActivity');
-  }
-
-  async listActivities(
-    _filter?: ActivityFilter,
-    _strategy?: GetStrategy,
-  ): Promise<Array<HolochainRecord<ActivityEntry>>> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'listActivities');
-  }
-
-  async updateActivity(
-    _originalActionHash: ActionHashB64,
-    _patch: Partial<ActivityEntry>,
-  ): Promise<HolochainRecord<ActivityEntry>> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'updateActivity');
-  }
-
-  async deleteActivity(_originalActionHash: ActionHashB64): Promise<void> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'deleteActivity');
-  }
-
-  async deletePrivateActivityData(_originalActionHash: ActionHashB64): Promise<void> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'deletePrivateActivityData');
-  }
-
-  async getFeed(_scope: 'following' | 'community' | 'mine'): Promise<FeedItem[]> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'getFeed');
-  }
-
-  async toggleKudos(_activityHash: ActionHashB64): Promise<KudosLink[]> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'toggleKudos');
-  }
-
-  async listComments(_activityHash: ActionHashB64): Promise<CommentRecord[]> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'listComments');
-  }
-
-  async addComment(_activityHash: ActionHashB64, _body: string): Promise<CommentRecord> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'addComment');
-  }
-
-  async toggleFollow(_targetAgent: AgentPubKeyB64): Promise<boolean> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'toggleFollow');
-  }
-
-  async listFollowing(_agent: AgentPubKeyB64): Promise<AgentPubKeyB64[]> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'listFollowing');
-  }
-
-  async listProfiles(): Promise<Array<HolochainRecord<AthleteProfileEntry>>> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'listProfiles');
-  }
-
-  async listClubs(): Promise<Array<HolochainRecord<ClubEntry>>> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'listClubs');
-  }
+  // ------------------------------------------------- privacy zones and vault ---
 
   async listPrivacyZones(): Promise<PrivacyZone[]> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'listPrivacyZones');
+    const vault = await this.getVault();
+    const zones = await vault.listPrivacyZones();
+    return [...zones].sort((a, b) => b.createdAt - a.createdAt);
   }
 
-  async savePrivacyZone(_zone: PrivacyZone): Promise<PrivacyZone> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'savePrivacyZone');
+  async savePrivacyZone(zone: PrivacyZone): Promise<PrivacyZone> {
+    const vault = await this.getVault();
+    const saved = await vault.savePrivacyZone(zone);
+    this.emit('privacy_zones_changed');
+    return saved;
   }
 
-  async deletePrivacyZone(_id: string): Promise<void> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'deletePrivacyZone');
+  async deletePrivacyZone(id: string): Promise<void> {
+    const vault = await this.getVault();
+    await vault.deletePrivacyZone(id);
+    this.emit('privacy_zones_changed');
+  }
+
+  private async listOwnActivities(): Promise<Array<HolochainRecord<ActivityEntry>>> {
+    const raw = await this.call('activities.list_my_activities', { activity_type: null });
+    return raw.map(mapActivityRecord);
   }
 
   async getVaultSummary(): Promise<VaultSummary> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'getVaultSummary');
+    const { generation } = this.requireIdentity();
+    const vault = await this.getVault();
+    const own = await this.listOwnActivities();
+    const summary = await vault.summarise(own);
+    this.assertGeneration(generation);
+    return summary;
   }
 
-  async enableVaultEncryption(_passphrase: string): Promise<void> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'enableVaultEncryption');
+  async enableVaultEncryption(passphrase: string): Promise<void> {
+    const vault = await this.getVault();
+    await vault.enableEncryption(passphrase);
+    this.emit('vault_changed');
   }
 
   async lockVault(): Promise<void> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'lockVault');
+    const vault = await this.getVault();
+    await vault.lock();
+    this.emit('vault_changed');
+    this.emit('privacy_zones_changed');
   }
 
-  async unlockVault(_passphrase: string): Promise<void> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'unlockVault');
-  }
-
-  async resetDemoData(): Promise<void> {
-    throw new UnsupportedInBrowserPreviewError('resetDemoData');
+  async unlockVault(passphrase: string): Promise<void> {
+    const vault = await this.getVault();
+    await vault.unlock(passphrase);
+    this.emit('vault_changed');
+    this.emit('privacy_zones_changed');
   }
 
   async exportLocalActivitiesJson(): Promise<string> {
-    throw new HolochainNotConnectedError(this.conductorUrl, 'exportLocalActivitiesJson');
+    const { generation } = this.requireIdentity();
+    const vault = await this.getVault();
+    const own = await this.listOwnActivities();
+    const bundle = await vault.exportBundle(own, true);
+    this.assertGeneration(generation);
+    return bundle;
   }
 }

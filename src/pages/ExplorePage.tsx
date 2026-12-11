@@ -1,49 +1,98 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Compass, MapPin, Milestone } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Compass, MapPin, Milestone, UserCheck, UserPlus, Users } from 'lucide-react';
 import {
   formatDistance,
   formatElevation,
   getActivityTypeLabel,
 } from '../domain/analytics';
-import type { FeedItem } from '../domain/types';
+import type { AgentPubKeyB64, AthleteProfileEntry, FeedItem, HolochainRecord } from '../domain/types';
+import { AthleteAvatar } from '../components/AthleteAvatar';
+import { useRequestGuard } from '../components/useRequestGuard';
+import { userSafeMessage } from '../holochain/errors';
 import { useApp } from '../repositories/AppContext';
 import { HolochainDisconnectedState } from '../components/HolochainDisconnectedState';
 import { RoutePolylineSvg } from '../components/RoutePolylineSvg';
 import { SportIcon } from '../components/SportIcon';
 
 export function ExplorePage() {
-  const { repository, backendMode, activeDemoHub, unit, dataVersion, openActivityDetail } = useApp();
+  const {
+    repository,
+    backendMode,
+    isRepositoryReady,
+    currentAgent,
+    activeDemoHub,
+    unit,
+    dataVersion,
+    openActivityDetail,
+    showToast,
+  } = useApp();
   const [routes, setRoutes] = useState<FeedItem[]>([]);
+  const [profiles, setProfiles] = useState<Array<HolochainRecord<AthleteProfileEntry>>>([]);
+  const [following, setFollowing] = useState<AgentPubKeyB64[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const beginRequest = useRequestGuard();
+  const isNetwork = backendMode === 'holochain_network';
 
   const loadRoutes = useCallback(async () => {
-    if (backendMode !== 'local_demo') {
+    const isCurrent = beginRequest();
+    if (!isRepositoryReady) {
+      setRoutes([]);
+      setProfiles([]);
       setLoading(false);
       return;
     }
     setLoading(true);
+    setError(null);
     try {
-      const feed = await repository.getFeed('community');
+      const agent = await repository.getCurrentAgent();
+      const [feed, allProfiles, followingAgents] = await Promise.all([
+        repository.getFeed('community'),
+        repository.listProfiles(),
+        repository.listFollowing(agent),
+      ]);
+      if (!isCurrent()) return;
+      setProfiles(allProfiles);
+      setFollowing(followingAgents);
       setRoutes(
         feed
           .filter(
             (item) =>
               item.record.entry.visibility === 'public' &&
+              (!isNetwork || item.record.entry.sharingStatus === 'published') &&
               !item.record.entry.hideMap &&
               (item.record.entry.publicRoutePoints?.length ?? 0) >= 2,
           )
-          .slice(0, 6),
+          .slice(0, isNetwork ? 24 : 6),
       );
+    } catch (err) {
+      if (isCurrent()) setError(userSafeMessage(err, 'Unable to load community data.'));
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [backendMode, repository]);
+  }, [beginRequest, isNetwork, isRepositoryReady, repository]);
+
+  const followingSet = useMemo(() => new Set<string>(following), [following]);
+  const otherAthletes = useMemo(
+    () => profiles.filter((p) => p.meta.author !== currentAgent),
+    [profiles, currentAgent],
+  );
+
+  const handleToggleFollow = async (agent: AgentPubKeyB64, name: string) => {
+    try {
+      const nowFollowing = await repository.toggleFollow(agent);
+      setFollowing((prev) => (nowFollowing ? [...prev, agent] : prev.filter((a) => a !== agent)));
+      showToast(nowFollowing ? `Following ${name}` : `Unfollowed ${name}`);
+    } catch (err) {
+      showToast(userSafeMessage(err, 'Unable to update follow status.'));
+    }
+  };
 
   useEffect(() => {
     void loadRoutes();
   }, [loadRoutes, dataVersion]);
 
-  if (backendMode === 'holochain_network') {
+  if (!isRepositoryReady) {
     return (
       <div className="space-y-6">
         <h1 className="text-2xl font-bold tracking-tight">Explore Routes</h1>
@@ -60,24 +109,32 @@ export function ExplorePage() {
             Explore
           </h1>
           <p className="text-sm text-[#64748B] dark:text-[#94A3B8] mt-0.5">
-            Public community routes around{' '}
-            {activeDemoHub ? `${activeDemoHub.name}, ${activeDemoHub.country}` : 'your active hub'}. Private and map-hidden activities are strictly excluded.
+            {isNetwork
+              ? 'Public activities published by peers on your TrailMesh network (last 30 days). Private and map-hidden activities are never shown.'
+              : <>Public community routes around{' '}
+                {activeDemoHub ? `${activeDemoHub.name}, ${activeDemoHub.country}` : 'your active hub'}. Private and map-hidden activities are strictly excluded.</>}
           </p>
         </div>
-        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0F766E] dark:text-[#2DD4BF]">
-          <Milestone className="h-4 w-4" aria-hidden="true" />
-          Opt-in P2P discovery scheduled for v0.4
-        </span>
+        {!isNetwork && (
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0F766E] dark:text-[#2DD4BF]">
+            <Milestone className="h-4 w-4" aria-hidden="true" />
+            Opt-in P2P discovery scheduled for v0.4
+          </span>
+        )}
       </div>
 
       {/* Public Route Previews */}
       <section className="space-y-4">
         <div className="flex items-center gap-2 text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
           <MapPin className="h-4 w-4 text-[#FF6B35]" aria-hidden="true" />
-          Public Routes in Current Demo Dataset
+          {isNetwork ? 'Public Routes from the Network' : 'Public Routes in Current Demo Dataset'}
         </div>
 
-        {loading ? (
+        {error ? (
+          <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-6 text-sm text-red-700 dark:text-red-300">
+            {error}
+          </div>
+        ) : loading ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {[1, 2, 3].map((i) => (
               <div
@@ -101,11 +158,13 @@ export function ExplorePage() {
               <button
                 key={item.record.meta.originalActionHash}
                 type="button"
+                data-testid="explore-route-card"
                 onClick={() => openActivityDetail(item.record.meta.originalActionHash)}
                 className="text-left rounded-2xl border border-[#E2E8F0] dark:border-[#25313D] bg-white dark:bg-[#141C24] hover:border-[#FF6B35]/60 p-4 space-y-3 transition-colors cursor-pointer"
               >
                 <RoutePolylineSvg
                   points={item.record.entry.publicRoutePoints}
+                  segments={item.record.entry.publicRouteSegments}
                   elevationProfile={item.record.entry.elevationProfile}
                   height={118}
                 />
@@ -130,6 +189,62 @@ export function ExplorePage() {
           </div>
         )}
       </section>
+
+      {isNetwork && (
+        <section className="space-y-4" data-testid="explore-athletes">
+          <div className="flex items-center gap-2 text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+            <Users className="h-4 w-4 text-[#2DD4BF]" aria-hidden="true" />
+            Athletes on this network
+          </div>
+          {!loading && otherAthletes.length === 0 ? (
+            <div className="rounded-2xl border border-[#E2E8F0] dark:border-[#25313D] bg-white dark:bg-[#141C24] p-6 text-sm text-[#64748B] dark:text-[#94A3B8]">
+              No other athlete profiles have been received yet. Profiles appear once peers publish
+              them and your conductor has fetched them from the network.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {otherAthletes.map((p) => {
+                const isFollowing = followingSet.has(p.meta.author);
+                return (
+                  <div
+                    key={p.meta.author}
+                    data-testid="explore-profile"
+                    className="rounded-2xl border border-[#E2E8F0] dark:border-[#25313D] bg-white dark:bg-[#141C24] p-4 flex items-center gap-3"
+                  >
+                    <AthleteAvatar name={p.entry.displayName} avatarUrl={p.entry.avatarUrl} size="md" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9] truncate">
+                        {p.entry.displayName}
+                      </div>
+                      <div className="text-xs text-[#64748B] dark:text-[#94A3B8] truncate">
+                        {p.entry.location ?? p.entry.bio}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="follow-button"
+                      aria-pressed={isFollowing}
+                      onClick={() => void handleToggleFollow(p.meta.author, p.entry.displayName)}
+                      className={`inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                        isFollowing
+                          ? 'border-[#2DD4BF]/50 bg-[#2DD4BF]/10 text-[#0F766E] dark:text-[#2DD4BF]'
+                          : 'border-[#CBD5E1] dark:border-[#25313D] text-[#0F172A] dark:text-[#F1F5F9]'
+                      }`}
+                    >
+                      {isFollowing ? (
+                        <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      {isFollowing ? 'Following' : 'Follow'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Upcoming Roadmap */}
       <section className="rounded-2xl border border-[#E2E8F0] dark:border-[#25313D] bg-white dark:bg-[#141C24] p-5 sm:p-6 space-y-4">

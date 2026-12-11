@@ -17,7 +17,6 @@ import {
   formatElevation,
   formatPaceOrSpeed,
   getActivityTypeLabel,
-  getHonestSyncStatus,
   getVisibilityLabel,
 } from '../domain/analytics';
 import {
@@ -30,6 +29,10 @@ import {
   type HolochainRecord,
 } from '../domain/types';
 import { useApp } from '../repositories/AppContext';
+import { getEntrySyncStatus } from '../components/syncStatus';
+import { useRequestGuard } from '../components/useRequestGuard';
+import { DeletionRetentionNotice } from '../components/DeletionRetentionNotice';
+import { userSafeMessage } from '../holochain/errors';
 import { HolochainDisconnectedState } from '../components/HolochainDisconnectedState';
 import { RoutePolylineSvg } from '../components/RoutePolylineSvg';
 import { SportIcon } from '../components/SportIcon';
@@ -38,6 +41,7 @@ export function ActivitiesPage() {
   const {
     repository,
     backendMode,
+    isRepositoryReady,
     unit,
     dataVersion,
     globalSearch,
@@ -60,8 +64,13 @@ export function ActivitiesPage() {
 
   const combinedSearch = (localSearch || globalSearch).trim();
 
+  const beginRequest = useRequestGuard();
+  const isNetwork = backendMode === 'holochain_network';
+
   const loadActivities = useCallback(async () => {
-    if (backendMode !== 'local_demo') {
+    const isCurrent = beginRequest();
+    if (!isRepositoryReady) {
+      setActivities([]);
       setLoading(false);
       return;
     }
@@ -75,13 +84,14 @@ export function ActivitiesPage() {
         visibility: visibilityFilter,
         search: combinedSearch || undefined,
       });
+      if (!isCurrent()) return;
       setActivities(rows);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load your activities.');
+      if (isCurrent()) setError(userSafeMessage(err, 'Unable to load your activities.'));
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [backendMode, repository, sportFilter, visibilityFilter, combinedSearch]);
+  }, [beginRequest, isRepositoryReady, repository, sportFilter, visibilityFilter, combinedSearch]);
 
   useEffect(() => {
     void loadActivities();
@@ -120,13 +130,17 @@ export function ActivitiesPage() {
     try {
       await repository.deleteActivity(hash);
       setConfirmDeleteHash(null);
-      showToast('Activity permanently removed from local storage.');
+      showToast(
+        isNetwork
+          ? 'Activity deleted and withdrawn from feeds. Peers that already received it may keep a copy.'
+          : 'Activity permanently removed from local storage.',
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to delete activity.');
+      showToast(userSafeMessage(err, 'Unable to delete activity.'));
     }
   };
 
-  if (backendMode === 'holochain_network') {
+  if (!isRepositoryReady) {
     return (
       <div className="space-y-6">
         <h1 className="text-2xl font-bold tracking-tight text-[#0F172A] dark:text-[#F1F5F9]">
@@ -290,6 +304,11 @@ export function ActivitiesPage() {
       </div>
 
       {/* Results */}
+      {isNetwork && confirmDeleteHash && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5">
+          <DeletionRetentionNotice />
+        </div>
+      )}
       {error ? (
         <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-6 text-sm text-red-700 dark:text-red-300">
           {error}
@@ -342,7 +361,7 @@ export function ActivitiesPage() {
               <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#25313D] text-sm">
                 {activities.map((record) => {
                   const { entry, meta } = record;
-                  const syncStatus = getHonestSyncStatus(entry.visibility, backendMode);
+                  const syncStatus = getEntrySyncStatus(entry, backendMode);
                   const confirming = confirmDeleteHash === meta.originalActionHash;
 
                   return (
@@ -410,9 +429,11 @@ export function ActivitiesPage() {
                           ) : (
                             <Globe className="h-3.5 w-3.5" aria-hidden="true" />
                           )}
-                          {syncStatus.isPrivate
-                            ? 'Stored locally'
-                            : `${getVisibilityLabel(entry.visibility)} · Demo`}
+                          {isNetwork
+                            ? syncStatus.shortLabel
+                            : syncStatus.isPrivate
+                              ? 'Stored locally'
+                              : `${getVisibilityLabel(entry.visibility)} · Demo`}
                         </span>
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
@@ -465,7 +486,7 @@ export function ActivitiesPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {activities.map((record) => {
             const { entry, meta } = record;
-            const syncStatus = getHonestSyncStatus(entry.visibility, backendMode);
+            const syncStatus = getEntrySyncStatus(entry, backendMode);
             const confirming = confirmDeleteHash === meta.originalActionHash;
 
             return (
@@ -513,6 +534,7 @@ export function ActivitiesPage() {
                   >
                     <RoutePolylineSvg
                       points={entry.publicRoutePoints}
+                      segments={entry.publicRouteSegments}
                       elevationProfile={entry.elevationProfile}
                       hiddenByPrivacy={Boolean(entry.hideMap)}
                       height={118}

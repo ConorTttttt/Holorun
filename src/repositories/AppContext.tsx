@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActionHashB64,
   ActivityEntry,
@@ -7,9 +7,13 @@ import type {
   BackendMode,
   DemoHubMetadata,
   HolochainRecord,
+  NetworkErrorCode,
   NetworkStatus,
+  RuntimeConnectionState,
   UnitPreference,
 } from '../domain/types';
+import { isTrailMeshNetworkError, userSafeMessage } from '../holochain/errors';
+import { fetchRuntimeAgents, isValidAgentLabel } from '../holochain/session';
 import type { FitnessRepository } from './FitnessRepository';
 import { HolochainFitnessRepository } from './HolochainFitnessRepository';
 import { LocalFitnessRepository } from './LocalFitnessRepository';
@@ -32,9 +36,20 @@ interface AppContextValue {
   holochainRepository: HolochainFitnessRepository;
   backendMode: BackendMode;
   setBackendMode: (mode: BackendMode) => void;
+  /** Network Mode: the app WebSocket URL issued by the local runtime (or the session endpoint). */
   conductorUrl: string;
-  setConductorUrl: (url: string) => void;
   networkStatus: NetworkStatus | null;
+  /** Network Mode runtime connection state ('connected' in Local Demo Mode). */
+  connectionState: RuntimeConnectionState;
+  connectionErrorCode: NetworkErrorCode | null;
+  /** True when the active repository can serve data (demo mode, or a live conductor session). */
+  isRepositoryReady: boolean;
+  /** Network Mode: connected but this agent has not created a profile yet. */
+  networkProfileMissing: boolean;
+  runtimeAgents: string[];
+  selectedRuntimeAgent: string;
+  setSelectedRuntimeAgent: (label: string) => void;
+  reconnect: () => Promise<void>;
   currentAgent: AgentPubKeyB64 | null;
   currentProfile: HolochainRecord<AthleteProfileEntry> | null;
   activeDemoHub: DemoHubMetadata | null;
@@ -77,6 +92,9 @@ const AppContext = createContext<AppContextValue | null>(null);
 const THEME_STORAGE_KEY = 'trailmesh_theme';
 const MODE_STORAGE_KEY = 'trailmesh_backend_mode';
 const DEV_MODE_STORAGE_KEY = 'trailmesh_developer_mode';
+const RUNTIME_AGENT_STORAGE_KEY = 'trailmesh_runtime_agent';
+const DEFAULT_RUNTIME_AGENT = 'alice';
+export const SESSION_ENDPOINT_LABEL = '/__trailmesh/session';
 
 const localRepoSingleton = new LocalFitnessRepository();
 const holochainRepoSingleton = new HolochainFitnessRepository();
@@ -87,9 +105,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return saved === 'holochain_network' ? 'holochain_network' : 'local_demo';
   });
 
-  const [conductorUrl, setConductorUrlState] = useState<string>(() =>
-    holochainRepoSingleton.getConductorUrl(),
+  const [selectedRuntimeAgent, setSelectedRuntimeAgentState] = useState<string>(() => {
+    const saved = window.localStorage.getItem(RUNTIME_AGENT_STORAGE_KEY);
+    return saved && isValidAgentLabel(saved) ? saved : DEFAULT_RUNTIME_AGENT;
+  });
+  const [runtimeAgents, setRuntimeAgents] = useState<string[]>([]);
+  const [connectionState, setConnectionState] = useState<RuntimeConnectionState>(
+    () => holochainRepoSingleton.getConnectionInfo().state,
   );
+  const [connectionErrorCode, setConnectionErrorCode] = useState<NetworkErrorCode | null>(null);
+  /** Request generation: results from an older mode/identity/connection are discarded. */
+  const requestGenRef = useRef(0);
 
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
@@ -146,10 +172,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [toastMessage]);
 
   const loadRepositoryContext = useCallback(async () => {
-    setIsBootstrapping(true);
+    const gen = ++requestGenRef.current;
+    const isCurrent = () => gen === requestGenRef.current;
     setBootstrapError(null);
     try {
       const status = await repository.getNetworkStatus();
+      if (!isCurrent()) return;
       setNetworkStatus(status);
 
       if (backendMode === 'local_demo') {
@@ -158,44 +186,134 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           repository.getActiveDemoHub(),
         ]);
         const profile = await repository.getProfile(agent);
+        if (!isCurrent()) return;
         setCurrentAgent(agent);
         setCurrentProfile(profile);
         setActiveDemoHub(hub);
         if (profile) {
           setUnitFallback(profile.entry.unitPreference);
         }
-      } else {
+        return;
+      }
+
+      setActiveDemoHub(null);
+      setConnectionState(status.connectionState ?? 'idle');
+      setConnectionErrorCode(status.lastErrorCode ?? null);
+      if (!status.connected || !status.agentPubKey) {
         setCurrentAgent(null);
         setCurrentProfile(null);
-        setActiveDemoHub(null);
+        return;
       }
+      const agent = status.agentPubKey;
+      const profile = await repository.getProfile(agent);
+      if (!isCurrent()) return;
+      setCurrentAgent(agent);
+      setCurrentProfile(profile);
+      if (profile) setUnitFallback(profile.entry.unitPreference);
     } catch (err) {
-      setBootstrapError(err instanceof Error ? err.message : 'Unable to initialise TrailMesh.');
+      if (!isCurrent()) return;
+      if (backendMode === 'local_demo') {
+        setBootstrapError(err instanceof Error ? err.message : 'Unable to initialise TrailMesh.');
+      } else {
+        // Network failures are reflected in the connection status, never as raw text.
+        setConnectionErrorCode(isTrailMeshNetworkError(err) ? err.code : 'CONDUCTOR_ERROR');
+      }
     } finally {
-      setIsBootstrapping(false);
+      if (isCurrent()) setIsBootstrapping(false);
     }
   }, [backendMode, repository]);
 
+  // Network Mode lifecycle: connect the selected runtime agent; disconnect when leaving.
   useEffect(() => {
-    void loadRepositoryContext();
-    const unsubscribe = repository.subscribe(() => {
-      setDataVersion((v) => v + 1);
-      void loadRepositoryContext();
+    if (backendMode !== 'holochain_network') {
+      holochainRepoSingleton.disconnect();
+      return;
+    }
+    let cancelled = false;
+    fetchRuntimeAgents()
+      .then((agents) => {
+        if (!cancelled) setRuntimeAgents(agents);
+      })
+      .catch(() => {
+        if (!cancelled) setRuntimeAgents([]);
+      });
+    holochainRepoSingleton.connect(selectedRuntimeAgent).catch(() => {
+      // The typed error code is exposed through the connection state.
     });
-    return unsubscribe;
+    return () => {
+      cancelled = true;
+    };
+  }, [backendMode, selectedRuntimeAgent]);
+
+  useEffect(() => {
+    setIsBootstrapping(true);
+    void loadRepositoryContext();
+    let lastState = holochainRepoSingleton.getConnectionInfo().state;
+    let lastAgent = holochainRepoSingleton.getConnectionInfo().agentPubKey;
+    const unsubscribe = repository.subscribe((event) => {
+      if (event.type === 'network_changed') {
+        const info = holochainRepoSingleton.getConnectionInfo();
+        const changed = info.state !== lastState || info.agentPubKey !== lastAgent;
+        lastState = info.state;
+        lastAgent = info.agentPubKey;
+        if (changed) {
+          setDataVersion((v) => v + 1);
+          void loadRepositoryContext();
+        } else {
+          const gen = requestGenRef.current;
+          void repository.getNetworkStatus().then((status) => {
+            if (gen === requestGenRef.current) setNetworkStatus(status);
+          });
+        }
+        return;
+      }
+      setDataVersion((v) => v + 1);
+      if (event.type === 'profile_changed' || event.type === 'demo_reset') {
+        void loadRepositoryContext();
+      } else {
+        const gen = requestGenRef.current;
+        void repository.getNetworkStatus().then((status) => {
+          if (gen === requestGenRef.current) setNetworkStatus(status);
+        });
+      }
+    });
+    return () => {
+      // Invalidate in-flight context loads from this repository/mode.
+      requestGenRef.current += 1;
+      unsubscribe();
+    };
   }, [loadRepositoryContext, repository]);
 
   const setBackendMode = useCallback((mode: BackendMode) => {
     window.localStorage.setItem(MODE_STORAGE_KEY, mode);
+    requestGenRef.current += 1;
+    setCurrentAgent(null);
+    setCurrentProfile(null);
+    setNetworkStatus(null);
+    setIsBootstrapping(true);
     setBackendModeState(mode);
     setDataVersion((v) => v + 1);
   }, []);
 
-  const setConductorUrl = useCallback((url: string) => {
-    holochainRepoSingleton.setConductorUrl(url);
-    setConductorUrlState(holochainRepoSingleton.getConductorUrl());
+  const setSelectedRuntimeAgent = useCallback((label: string) => {
+    if (!isValidAgentLabel(label)) return;
+    window.localStorage.setItem(RUNTIME_AGENT_STORAGE_KEY, label);
+    requestGenRef.current += 1;
+    setCurrentAgent(null);
+    setCurrentProfile(null);
+    setIsBootstrapping(true);
+    setSelectedRuntimeAgentState(label);
     setDataVersion((v) => v + 1);
   }, []);
+
+  const reconnect = useCallback(async () => {
+    if (backendMode !== 'holochain_network') return;
+    try {
+      await holochainRepoSingleton.connect(selectedRuntimeAgent);
+    } catch (err) {
+      setToastMessage(userSafeMessage(err, 'Reconnection failed.'));
+    }
+  }, [backendMode, selectedRuntimeAgent]);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
@@ -211,7 +329,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const toggleUnit = useCallback(async () => {
     const nextUnit: UnitPreference = unit === 'metric' ? 'imperial' : 'metric';
     setUnitFallback(nextUnit);
-    if (backendMode === 'local_demo' && currentProfile) {
+    if (currentProfile && (backendMode === 'local_demo' || connectionState === 'connected')) {
       await repository.updateProfile({
         ...currentProfile.entry,
         unitPreference: nextUnit,
@@ -220,7 +338,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     showToast(
       nextUnit === 'metric' ? 'Switched to metric units (km, m)' : 'Switched to imperial units (mi, ft)',
     );
-  }, [backendMode, currentProfile, repository, showToast, unit]);
+  }, [backendMode, connectionState, currentProfile, repository, showToast, unit]);
 
   const navigate = useCallback((nextPage: AppPage, activityHash?: ActionHashB64) => {
     setPage(nextPage);
@@ -259,6 +377,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setImportModalOpen(false);
   }, []);
 
+  const conductorUrl = networkStatus?.appWebsocketUrl ?? SESSION_ENDPOINT_LABEL;
+  const effectiveConnectionState: RuntimeConnectionState =
+    backendMode === 'local_demo' ? 'connected' : connectionState;
+  const isRepositoryReady =
+    backendMode === 'local_demo' || (connectionState === 'connected' && currentAgent !== null);
+  const networkProfileMissing =
+    backendMode === 'holochain_network' &&
+    connectionState === 'connected' &&
+    currentAgent !== null &&
+    currentProfile === null &&
+    !isBootstrapping;
+
   const value = useMemo<AppContextValue>(
     () => ({
       repository,
@@ -267,8 +397,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       backendMode,
       setBackendMode,
       conductorUrl,
-      setConductorUrl,
       networkStatus,
+      connectionState: effectiveConnectionState,
+      connectionErrorCode,
+      isRepositoryReady,
+      networkProfileMissing,
+      runtimeAgents,
+      selectedRuntimeAgent,
+      setSelectedRuntimeAgent,
+      reconnect,
       currentAgent,
       currentProfile,
       activeDemoHub,
@@ -304,8 +441,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       backendMode,
       setBackendMode,
       conductorUrl,
-      setConductorUrl,
       networkStatus,
+      effectiveConnectionState,
+      connectionErrorCode,
+      isRepositoryReady,
+      networkProfileMissing,
+      runtimeAgents,
+      selectedRuntimeAgent,
+      setSelectedRuntimeAgent,
+      reconnect,
       currentAgent,
       currentProfile,
       activeDemoHub,
@@ -338,6 +482,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+}
+
+/** Backend mode, or null outside <AppProvider> (for leaf components that must not throw). */
+export function useOptionalBackendMode(): BackendMode | null {
+  return useContext(AppContext)?.backendMode ?? null;
 }
 
 export function useApp(): AppContextValue {

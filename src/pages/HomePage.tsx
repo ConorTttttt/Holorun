@@ -33,6 +33,9 @@ import { useApp } from '../repositories/AppContext';
 import { ActivityFeedCard } from '../components/ActivityFeedCard';
 import { AthleteAvatar } from '../components/AthleteAvatar';
 import { HolochainDisconnectedState } from '../components/HolochainDisconnectedState';
+import { NetworkProfileSetupBanner } from '../components/NetworkProfileSetupBanner';
+import { useRequestGuard } from '../components/useRequestGuard';
+import { userSafeMessage } from '../holochain/errors';
 
 type FeedScope = 'following' | 'community' | 'mine';
 
@@ -40,6 +43,7 @@ export function HomePage() {
   const {
     repository,
     backendMode,
+    isRepositoryReady,
     currentAgent,
     currentProfile,
     activeDemoHub,
@@ -62,8 +66,16 @@ export function HomePage() {
   const [error, setError] = useState<string | null>(null);
   const [savingGoal, setSavingGoal] = useState(false);
 
+  const beginRequest = useRequestGuard();
+
   const loadData = useCallback(async () => {
-    if (backendMode !== 'local_demo') {
+    const isCurrent = beginRequest();
+    if (!isRepositoryReady) {
+      setFeedItems([]);
+      setMyActivities([]);
+      setProfiles([]);
+      setFollowing([]);
+      setClubs([]);
       setLoading(false);
       return;
     }
@@ -78,17 +90,19 @@ export function HomePage() {
         repository.listFollowing(agent),
         repository.listClubs(),
       ]);
+      if (!isCurrent()) return;
       setFeedItems(feed);
       setMyActivities(mine);
       setProfiles(allProfiles);
       setFollowing(followingAgents);
       setClubs(allClubs);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load activity feed.');
+      if (!isCurrent()) return;
+      setError(userSafeMessage(err, 'Unable to load activity feed.'));
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [backendMode, repository, scope]);
+  }, [beginRequest, isRepositoryReady, repository, scope]);
 
   useEffect(() => {
     void loadData();
@@ -140,7 +154,7 @@ export function HomePage() {
       const targetName = profilesByAgent.get(targetAgent)?.entry.displayName ?? 'Athlete';
       showToast(nowFollowing ? `Following ${targetName}` : `Unfollowed ${targetName}`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to update follow status.');
+      showToast(userSafeMessage(err, 'Unable to update follow status.'));
     }
   };
 
@@ -148,7 +162,7 @@ export function HomePage() {
     try {
       await repository.toggleKudos(item.record.meta.originalActionHash);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to update kudos.');
+      showToast(userSafeMessage(err, 'Unable to update kudos.'));
     }
   };
 
@@ -175,7 +189,7 @@ export function HomePage() {
     }
   };
 
-  if (backendMode === 'holochain_network') {
+  if (!isRepositoryReady) {
     return (
       <div className="space-y-6">
         <div>
@@ -195,6 +209,7 @@ export function HomePage() {
     <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] gap-6 items-start">
       {/* Main Feed Column */}
       <div className="space-y-5 min-w-0">
+        <NetworkProfileSetupBanner />
         {/* Weekly Training Summary Card with Sport-Specific Goals */}
         <section
           aria-labelledby="weekly-summary-heading"
@@ -285,6 +300,7 @@ export function HomePage() {
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  data-testid={`feed-scope-${tab.id}`}
                   onClick={() => setScope(tab.id)}
                   className={`rounded-lg px-3.5 py-1.5 text-xs sm:text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     active
@@ -367,7 +383,7 @@ export function HomePage() {
             </div>
           </div>
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-4" data-testid="feed-list">
             {filteredFeed.map((item) => (
               <ActivityFeedCard
                 key={item.record.meta.originalActionHash}
@@ -389,7 +405,7 @@ export function HomePage() {
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF]">
               <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-              Local Demo Mode
+              {backendMode === 'local_demo' ? 'Local Demo Mode' : 'Holochain Network Mode'}
             </span>
             <button
               type="button"
@@ -400,7 +416,9 @@ export function HomePage() {
             </button>
           </div>
           <p className="mt-2 text-xs text-[#475569] dark:text-[#94A3B8] leading-relaxed">
-            Your activities, kudos, and comments are persisted locally in IndexedDB. No cloud account or tracking servers are connected.
+            {backendMode === 'local_demo'
+              ? 'Your activities, kudos, and comments are persisted locally in IndexedDB. No cloud account or tracking servers are connected.'
+              : 'Connected to your local Holochain conductor. Public summaries, kudos, comments, follows and clubs are shared with peers; private activities and raw telemetry stay on this device and your source chain.'}
           </p>
           {activeDemoHub && (
             <div className="mt-3 pt-3 border-t border-[#E2E8F0] dark:border-[#25313D] flex items-start gap-2 text-xs text-[#475569] dark:text-[#94A3B8]">
