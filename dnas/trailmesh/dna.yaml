@@ -1,0 +1,34 @@
+manifest_version: '0'
+name: trailmesh
+integrity:
+  # The network seed is set per network at install time by the launcher
+  # (scripts/lib/network.ts); keep null here so the bundled DNA stays generic.
+  network_seed: null
+  properties: null
+  zomes:
+  - name: trailmesh_integrity
+    hash: null
+    path: ../../target/wasm32-unknown-unknown/release/trailmesh_integrity.wasm
+    dependencies: null
+coordinator:
+  zomes:
+  - name: activities
+    hash: null
+    path: ../../target/wasm32-unknown-unknown/release/activities.wasm
+    dependencies:
+    - name: trailmesh_integrity
+  - name: profiles
+    hash: null
+    path: ../../target/wasm32-unknown-unknown/release/profiles.wasm
+    dependencies:
+    - name: trailmesh_integrity
+  - name: social
+    hash: null
+    path: ../../target/wasm32-unknown-unknown/release/social.wasm
+    dependencies:
+    - name: trailmesh_integrity
+  - name: clubs
+    hash: null
+    path: ../../target/wasm32-unknown-unknown/release/clubs.wasm
+    dependencies:
+    - name: trailmesh_integrity
