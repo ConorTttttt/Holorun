@@ -2,13 +2,29 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, type PluginOption} from 'vite';
+import {trailmeshSessionPlugin} from './scripts/vite-plugin-trailmesh-session.ts';
 
-export default defineConfig(() => {
+/**
+ * TrailMesh dev-session broker (scripts/vite-plugin-trailmesh-session.ts): registered only
+ * for `vite serve` and only while a dev network is described by TRAILMESH_RUNTIME_FILE or
+ * .dev/runtime.json (written by `npm run holochain:dev`). Never part of production builds.
+ */
+function trailmeshDevSession(command: 'build' | 'serve'): PluginOption {
+  if (command !== 'serve') return null;
+  const runtimeFile = process.env.TRAILMESH_RUNTIME_FILE
+    ? path.resolve(process.env.TRAILMESH_RUNTIME_FILE)
+    : path.resolve(import.meta.dirname, '.dev', 'runtime.json');
+  if (!fs.existsSync(runtimeFile)) return null;
+  return trailmeshSessionPlugin({runtimeFile});
+}
+
+export default defineConfig(({command}) => {
   return {
     plugins: [
       react(),
       tailwindcss(),
+      trailmeshDevSession(command),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
