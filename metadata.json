@@ -1,0 +1,6 @@
+{
+  "name": "TrailMesh",
+  "description": "Your activity. Your data. Your network. A privacy-first, local-first social fitness web application architected for Holochain peer-to-peer networks.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

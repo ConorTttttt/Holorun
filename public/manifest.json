@@ -1,0 +1,10 @@
+{
+  "name": "TrailMesh — Local-First Social Fitness",
+  "short_name": "TrailMesh",
+  "description": "Your activity. Your data. Your network. Privacy-first, local-first social fitness.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0B1015",
+  "theme_color": "#0B1015",
+  "orientation": "portrait-primary"
+}

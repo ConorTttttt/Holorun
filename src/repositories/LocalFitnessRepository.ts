@@ -1,0 +1,942 @@
+import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import {
+  createDemoActionHash,
+  createDemoEntryHash,
+  generateRandomisedDemoDataset,
+  type SeededDemoDataset,
+} from '../data/seed';
+import {
+  createVaultEncryptionConfig,
+  decryptPrivateActivityData,
+  encryptPrivateActivityData,
+  isEncryptedPayload,
+  unlockVaultKey,
+  VaultLockedError,
+} from '../domain/vaultCrypto';
+import type {
+  ActionHashB64,
+  ActivityEntry,
+  ActivityFilter,
+  AgentPubKeyB64,
+  AthleteProfileEntry,
+  ClubEntry,
+  CommentRecord,
+  DemoHubMetadata,
+  EncryptedPayload,
+  FeedItem,
+  FollowLink,
+  GetStrategy,
+  HolochainRecord,
+  KudosLink,
+  NetworkStatus,
+  PrivacyZone,
+  PrivateActivityData,
+  PrivateTelemetryStatus,
+  RepositoryEvent,
+  RepositoryEventType,
+  VaultEncryptionConfig,
+  VaultSummary,
+} from '../domain/types';
+import type { FitnessRepository } from './FitnessRepository';
+
+interface StoredMetaState {
+  id: 'app_meta';
+  localDemoId: string;
+  currentAgent: AgentPubKeyB64;
+  activeHub: DemoHubMetadata;
+  demoRecordHashes: string[];
+  seededAt: number;
+  vaultEncryption?: VaultEncryptionConfig;
+}
+
+interface StoredPrivateRecord {
+  originalActionHash: string;
+  data: PrivateActivityData | EncryptedPayload;
+  privacyZoneApplied?: boolean;
+  maskedPointCount?: number;
+}
+
+interface StoredFollowRecord {
+  key: string;
+  link: FollowLink;
+}
+
+interface TrailMeshDB extends DBSchema {
+  meta: {
+    key: string;
+    value: StoredMetaState;
+  };
+  profiles: {
+    key: string;
+    value: HolochainRecord<AthleteProfileEntry>;
+  };
+  activities: {
+    key: string;
+    value: HolochainRecord<ActivityEntry>;
+  };
+  privateData: {
+    key: string;
+    value: StoredPrivateRecord;
+  };
+  privacyZones: {
+    key: string;
+    value: PrivacyZone;
+  };
+  kudos: {
+    key: string;
+    value: KudosLink;
+    indexes: { 'by-activity': string };
+  };
+  comments: {
+    key: string;
+    value: CommentRecord;
+    indexes: { 'by-activity': string };
+  };
+  follows: {
+    key: string;
+    value: StoredFollowRecord;
+    indexes: { 'by-follower': string };
+  };
+  clubs: {
+    key: string;
+    value: HolochainRecord<ClubEntry>;
+  };
+}
+
+const DB_NAME = 'trailmesh_local_v1';
+const DB_VERSION = 2;
+const DEFAULT_CONDUCTOR_URL = 'ws://localhost:8888';
+
+export class LocalFitnessRepository implements FitnessRepository {
+  private dbPromise: Promise<IDBPDatabase<TrailMeshDB>> | null = null;
+  private initPromise: Promise<void> | null = null;
+  private listeners = new Set<(event: RepositoryEvent) => void>();
+  /** In-memory only AES-GCM CryptoKey — never persisted to IndexedDB or localStorage */
+  private vaultKey: CryptoKey | null = null;
+  private updateQueue: Promise<unknown> = Promise.resolve();
+
+  private getDb(): Promise<IDBPDatabase<TrailMeshDB>> {
+    if (!this.dbPromise) {
+      this.dbPromise = openDB<TrailMeshDB>(DB_NAME, DB_VERSION, {
+        upgrade(db) {
+          if (!db.objectStoreNames.contains('meta')) {
+            db.createObjectStore('meta', { keyPath: 'id' });
+          }
+          if (!db.objectStoreNames.contains('profiles')) {
+            db.createObjectStore('profiles', { keyPath: 'meta.author' });
+          }
+          if (!db.objectStoreNames.contains('activities')) {
+            db.createObjectStore('activities', { keyPath: 'meta.originalActionHash' });
+          }
+          if (!db.objectStoreNames.contains('privateData')) {
+            db.createObjectStore('privateData', { keyPath: 'originalActionHash' });
+          }
+          if (!db.objectStoreNames.contains('privacyZones')) {
+            db.createObjectStore('privacyZones', { keyPath: 'id' });
+          }
+          if (!db.objectStoreNames.contains('kudos')) {
+            const store = db.createObjectStore('kudos', { keyPath: 'actionHash' });
+            store.createIndex('by-activity', 'activityHash');
+          }
+          if (!db.objectStoreNames.contains('comments')) {
+            const store = db.createObjectStore('comments', { keyPath: 'meta.originalActionHash' });
+            store.createIndex('by-activity', 'entry.activityHash');
+          }
+          if (!db.objectStoreNames.contains('follows')) {
+            const store = db.createObjectStore('follows', { keyPath: 'key' });
+            store.createIndex('by-follower', 'link.follower');
+          }
+          if (!db.objectStoreNames.contains('clubs')) {
+            db.createObjectStore('clubs', { keyPath: 'meta.originalActionHash' });
+          }
+        },
+      });
+    }
+    return this.dbPromise;
+  }
+
+  private async ensureSeeded(): Promise<IDBPDatabase<TrailMeshDB>> {
+    const db = await this.getDb();
+    if (!this.initPromise) {
+      this.initPromise = (async () => {
+        const existingMeta = await db.get('meta', 'app_meta');
+        if (!existingMeta) {
+          const dataset = generateRandomisedDemoDataset();
+          await this.writeSeedDataset(db, dataset);
+        }
+      })();
+    }
+    await this.initPromise;
+    return db;
+  }
+
+  private async writeSeedDataset(
+    db: IDBPDatabase<TrailMeshDB>,
+    dataset: SeededDemoDataset,
+  ): Promise<void> {
+    this.vaultKey = null;
+
+    const tx = db.transaction(
+      [
+        'meta',
+        'profiles',
+        'activities',
+        'privateData',
+        'privacyZones',
+        'kudos',
+        'comments',
+        'follows',
+        'clubs',
+      ],
+      'readwrite',
+    );
+
+    await Promise.all([
+      tx.objectStore('meta').clear(),
+      tx.objectStore('profiles').clear(),
+      tx.objectStore('activities').clear(),
+      tx.objectStore('privateData').clear(),
+      tx.objectStore('privacyZones').clear(),
+      tx.objectStore('kudos').clear(),
+      tx.objectStore('comments').clear(),
+      tx.objectStore('follows').clear(),
+      tx.objectStore('clubs').clear(),
+    ]);
+
+    const meta: StoredMetaState = {
+      id: 'app_meta',
+      localDemoId: dataset.localDemoId,
+      currentAgent: dataset.currentAgent,
+      activeHub: dataset.activeHub,
+      demoRecordHashes: dataset.demoRecordHashes,
+      seededAt: Date.now(),
+    };
+    await tx.objectStore('meta').put(meta);
+
+    for (const profile of dataset.profiles) {
+      await tx.objectStore('profiles').put(profile);
+    }
+    for (const activity of dataset.activities) {
+      await tx.objectStore('activities').put(activity);
+    }
+    for (const [hash, data] of Object.entries(dataset.privateDataByHash)) {
+      const maskedCount = data.maskedPointCount ?? 0;
+      await tx.objectStore('privateData').put({
+        originalActionHash: hash,
+        data,
+        privacyZoneApplied: maskedCount > 0,
+        maskedPointCount: maskedCount,
+      });
+    }
+    for (const zone of dataset.privacyZones) {
+      await tx.objectStore('privacyZones').put(zone);
+    }
+    for (const kudo of dataset.kudos) {
+      await tx.objectStore('kudos').put(kudo);
+    }
+    for (const comment of dataset.comments) {
+      await tx.objectStore('comments').put(comment);
+    }
+    for (const follow of dataset.follows) {
+      await tx.objectStore('follows').put({
+        key: `${follow.follower}::${follow.following}`,
+        link: follow,
+      });
+    }
+    for (const club of dataset.clubs) {
+      await tx.objectStore('clubs').put(club);
+    }
+
+    await tx.done;
+  }
+
+  private emit(type: RepositoryEventType): void {
+    const event: RepositoryEvent = { type, timestamp: Date.now() };
+    this.listeners.forEach((listener) => {
+      try {
+        listener(event);
+      } catch {
+        // Isolate subscriber errors
+      }
+    });
+  }
+
+  subscribe(listener: (event: RepositoryEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  async getCurrentAgent(): Promise<AgentPubKeyB64> {
+    const db = await this.ensureSeeded();
+    const meta = await db.get('meta', 'app_meta');
+    if (!meta) {
+      throw new Error('Local demo identity could not be initialised.');
+    }
+    return meta.currentAgent;
+  }
+
+  async getActiveDemoHub(): Promise<DemoHubMetadata | null> {
+    const db = await this.ensureSeeded();
+    const meta = await db.get('meta', 'app_meta');
+    return meta?.activeHub ?? null;
+  }
+
+  async getProfile(
+    agent: AgentPubKeyB64,
+    _strategy?: GetStrategy,
+  ): Promise<HolochainRecord<AthleteProfileEntry> | null> {
+    const db = await this.ensureSeeded();
+    const record = await db.get('profiles', agent);
+    return record ?? null;
+  }
+
+  async updateProfile(entry: AthleteProfileEntry): Promise<HolochainRecord<AthleteProfileEntry>> {
+    const db = await this.ensureSeeded();
+    const currentAgent = await this.getCurrentAgent();
+    const existing = await db.get('profiles', currentAgent);
+    const now = Date.now();
+
+    const updated: HolochainRecord<AthleteProfileEntry> = {
+      meta: {
+        originalActionHash: existing?.meta.originalActionHash ?? createDemoActionHash(),
+        actionHash: createDemoActionHash(),
+        entryHash: createDemoEntryHash(),
+        author: currentAgent,
+        createdAt: existing?.meta.createdAt ?? now,
+        updatedAt: now,
+      },
+      entry: { ...entry },
+    };
+
+    await db.put('profiles', updated);
+    this.emit('profile_changed');
+    return updated;
+  }
+
+  async createActivity(
+    entry: ActivityEntry,
+    privateData?: PrivateActivityData,
+  ): Promise<HolochainRecord<ActivityEntry>> {
+    const db = await this.ensureSeeded();
+    const meta = await db.get('meta', 'app_meta');
+    const currentAgent = await this.getCurrentAgent();
+    const actionHash = createDemoActionHash();
+    const now = Date.now();
+
+    if (privateData && meta?.vaultEncryption?.enabled && !this.vaultKey) {
+      throw new VaultLockedError();
+    }
+
+    const record: HolochainRecord<ActivityEntry> = {
+      meta: {
+        originalActionHash: actionHash,
+        actionHash,
+        entryHash: createDemoEntryHash(),
+        author: currentAgent,
+        createdAt: now,
+      },
+      entry: {
+        ...entry,
+        syncState: entry.visibility === 'private' ? 'local_private' : 'published_dht',
+      },
+    };
+
+    let storedPrivatePayload: PrivateActivityData | EncryptedPayload | undefined = privateData;
+    if (privateData && meta?.vaultEncryption?.enabled && this.vaultKey) {
+      storedPrivatePayload = await encryptPrivateActivityData(this.vaultKey, privateData);
+    }
+
+    const tx = db.transaction(['activities', 'privateData'], 'readwrite');
+    await tx.objectStore('activities').put(record);
+    if (storedPrivatePayload) {
+      const maskedCount = privateData?.maskedPointCount ?? 0;
+      await tx.objectStore('privateData').put({
+        originalActionHash: actionHash,
+        data: storedPrivatePayload,
+        privacyZoneApplied: maskedCount > 0,
+        maskedPointCount: maskedCount,
+      });
+    }
+    await tx.done;
+
+    this.emit('activities_changed');
+    this.emit('vault_changed');
+    return record;
+  }
+
+  async getActivity(
+    originalActionHash: ActionHashB64,
+    _strategy?: GetStrategy,
+  ): Promise<{
+    record: HolochainRecord<ActivityEntry>;
+    privateData?: PrivateActivityData;
+    privateDataLocked?: boolean;
+    isDemoData?: boolean;
+  } | null> {
+    const db = await this.ensureSeeded();
+    const [record, privateRow, meta] = await Promise.all([
+      db.get('activities', originalActionHash),
+      db.get('privateData', originalActionHash),
+      db.get('meta', 'app_meta'),
+    ]);
+
+    if (!record) return null;
+    const isDemoData = Boolean(meta?.demoRecordHashes.includes(originalActionHash));
+
+    let privateData: PrivateActivityData | undefined;
+    let privateDataLocked = false;
+
+    if (privateRow) {
+      if (isEncryptedPayload(privateRow.data)) {
+        if (this.vaultKey) {
+          privateData = await decryptPrivateActivityData(this.vaultKey, privateRow.data);
+        } else {
+          privateDataLocked = true;
+        }
+      } else {
+        privateData = privateRow.data;
+      }
+    }
+
+    return {
+      record,
+      privateData,
+      privateDataLocked,
+      isDemoData,
+    };
+  }
+
+  async listActivities(
+    filter?: ActivityFilter,
+    _strategy?: GetStrategy,
+  ): Promise<Array<HolochainRecord<ActivityEntry>>> {
+    const db = await this.ensureSeeded();
+    const all = await db.getAll('activities');
+
+    const query = filter?.search?.trim().toLowerCase();
+    const filtered = all.filter((record) => {
+      if (filter?.author && record.meta.author !== filter.author) return false;
+      if (
+        filter?.activityType &&
+        filter.activityType !== 'all' &&
+        record.entry.activityType !== filter.activityType
+      ) {
+        return false;
+      }
+      if (
+        filter?.visibility &&
+        filter.visibility !== 'all' &&
+        record.entry.visibility !== filter.visibility
+      ) {
+        return false;
+      }
+      if (filter?.excludePrivate && record.entry.visibility === 'private') {
+        return false;
+      }
+      if (query) {
+        const hay = `${record.entry.title} ${record.entry.description} ${record.entry.sourceDevice ?? ''}`.toLowerCase();
+        if (!hay.includes(query)) return false;
+      }
+      return true;
+    });
+
+    filtered.sort((a, b) => b.entry.startedAt - a.entry.startedAt);
+    return filtered;
+  }
+
+  async updateActivity(
+    originalActionHash: ActionHashB64,
+    patch: Partial<ActivityEntry>,
+  ): Promise<HolochainRecord<ActivityEntry>> {
+    const run = async (): Promise<HolochainRecord<ActivityEntry>> => {
+      const db = await this.ensureSeeded();
+      const existing = await db.get('activities', originalActionHash);
+      if (!existing) {
+        throw new Error('Activity not found in local storage.');
+      }
+
+      const currentAgent = await this.getCurrentAgent();
+      if (existing.meta.author !== currentAgent) {
+        throw new Error('Only the original author can update this activity record.');
+      }
+
+      const nextVisibility = patch.visibility ?? existing.entry.visibility;
+      const updated: HolochainRecord<ActivityEntry> = {
+        meta: {
+          ...existing.meta,
+          actionHash: createDemoActionHash(),
+          entryHash: createDemoEntryHash(),
+          updatedAt: Date.now(),
+        },
+        entry: {
+          ...existing.entry,
+          ...patch,
+          syncState: nextVisibility === 'private' ? 'local_private' : 'published_dht',
+        },
+      };
+
+      await db.put('activities', updated);
+      this.emit('activities_changed');
+      this.emit('vault_changed');
+      return updated;
+    };
+
+    const next = this.updateQueue.then(run, run);
+    this.updateQueue = next.catch(() => {});
+    return next;
+  }
+
+  async deleteActivity(originalActionHash: ActionHashB64): Promise<void> {
+    const db = await this.ensureSeeded();
+    const existing = await db.get('activities', originalActionHash);
+    if (!existing) return;
+
+    const currentAgent = await this.getCurrentAgent();
+    if (existing.meta.author !== currentAgent) {
+      throw new Error('Only the original author can delete this activity record.');
+    }
+
+    const tx = db.transaction(['activities', 'privateData', 'kudos', 'comments'], 'readwrite');
+    await tx.objectStore('activities').delete(originalActionHash);
+    await tx.objectStore('privateData').delete(originalActionHash);
+
+    const kudosIndex = tx.objectStore('kudos').index('by-activity');
+    const relatedKudos = await kudosIndex.getAllKeys(originalActionHash);
+    for (const k of relatedKudos) {
+      await tx.objectStore('kudos').delete(k);
+    }
+
+    const commentsIndex = tx.objectStore('comments').index('by-activity');
+    const relatedComments = await commentsIndex.getAllKeys(originalActionHash);
+    for (const c of relatedComments) {
+      await tx.objectStore('comments').delete(c);
+    }
+
+    await tx.done;
+    this.emit('activities_changed');
+    this.emit('vault_changed');
+  }
+
+  async deletePrivateActivityData(originalActionHash: ActionHashB64): Promise<void> {
+    const db = await this.ensureSeeded();
+    const existing = await db.get('activities', originalActionHash);
+    if (!existing) return;
+
+    const currentAgent = await this.getCurrentAgent();
+    if (existing.meta.author !== currentAgent) {
+      throw new Error('Only the original author can delete private telemetry.');
+    }
+
+    await db.delete('privateData', originalActionHash);
+    this.emit('vault_changed');
+    this.emit('activities_changed');
+  }
+
+  async getFeed(scope: 'following' | 'community' | 'mine'): Promise<FeedItem[]> {
+    const db = await this.ensureSeeded();
+    const currentAgent = await this.getCurrentAgent();
+
+    const [activities, profiles, allKudos, allComments, followingList, meta] = await Promise.all([
+      db.getAll('activities'),
+      db.getAll('profiles'),
+      db.getAll('kudos'),
+      db.getAll('comments'),
+      this.listFollowing(currentAgent),
+      db.get('meta', 'app_meta'),
+    ]);
+
+    const demoSet = new Set(meta?.demoRecordHashes ?? []);
+    const followingSet = new Set<string>(followingList);
+    const profileMap = new Map<string, HolochainRecord<AthleteProfileEntry>>();
+    profiles.forEach((p) => profileMap.set(p.meta.author, p));
+
+    const kudosByActivity = new Map<string, KudosLink[]>();
+    allKudos.forEach((k) => {
+      const list = kudosByActivity.get(k.activityHash) ?? [];
+      list.push(k);
+      kudosByActivity.set(k.activityHash, list);
+    });
+
+    const commentCountByActivity = new Map<string, number>();
+    allComments.forEach((c) => {
+      const hash = c.entry.activityHash;
+      commentCountByActivity.set(hash, (commentCountByActivity.get(hash) ?? 0) + 1);
+    });
+
+    const visibleActivities = activities.filter((record) => {
+      const isMine = record.meta.author === currentAgent;
+      const vis = record.entry.visibility;
+      if (scope === 'mine') {
+        return isMine;
+      }
+      // Private activities NEVER appear in Following, Community, Explore, or Club feeds
+      if (vis === 'private') {
+        return false;
+      }
+      if (scope === 'following') {
+        if (isMine) return true;
+        return followingSet.has(record.meta.author) && (vis === 'followers' || vis === 'public');
+      }
+      // Community / Explore discovery: strictly public activities only
+      return vis === 'public';
+    });
+
+    visibleActivities.sort((a, b) => b.entry.startedAt - a.entry.startedAt);
+
+    return visibleActivities.map((record) => ({
+      record,
+      authorProfile: profileMap.get(record.meta.author) ?? null,
+      kudos: kudosByActivity.get(record.meta.originalActionHash) ?? [],
+      commentCount: commentCountByActivity.get(record.meta.originalActionHash) ?? 0,
+      isDemoData: demoSet.has(record.meta.originalActionHash),
+    }));
+  }
+
+  async toggleKudos(activityHash: ActionHashB64): Promise<KudosLink[]> {
+    const db = await this.ensureSeeded();
+    const currentAgent = await this.getCurrentAgent();
+
+    const existingForActivity = await db.getAllFromIndex('kudos', 'by-activity', activityHash);
+    const ownKudo = existingForActivity.find((k) => k.author === currentAgent);
+
+    if (ownKudo) {
+      await db.delete('kudos', ownKudo.actionHash);
+    } else {
+      const link: KudosLink = {
+        actionHash: createDemoActionHash(),
+        activityHash,
+        author: currentAgent,
+        createdAt: Date.now(),
+      };
+      await db.put('kudos', link);
+    }
+
+    const updated = await db.getAllFromIndex('kudos', 'by-activity', activityHash);
+    this.emit('social_changed');
+    return updated;
+  }
+
+  async listComments(activityHash: ActionHashB64): Promise<CommentRecord[]> {
+    const db = await this.ensureSeeded();
+    const rows = await db.getAllFromIndex('comments', 'by-activity', activityHash);
+    rows.sort((a, b) => a.meta.createdAt - b.meta.createdAt);
+    return rows;
+  }
+
+  async addComment(activityHash: ActionHashB64, body: string): Promise<CommentRecord> {
+    const trimmed = body.trim();
+    if (!trimmed) {
+      throw new Error('Comment cannot be empty.');
+    }
+
+    const db = await this.ensureSeeded();
+    const currentAgent = await this.getCurrentAgent();
+    const actionHash = createDemoActionHash();
+
+    const record: CommentRecord = {
+      meta: {
+        originalActionHash: actionHash,
+        actionHash,
+        entryHash: createDemoEntryHash(),
+        author: currentAgent,
+        createdAt: Date.now(),
+      },
+      entry: {
+        activityHash,
+        body: trimmed,
+      },
+    };
+
+    await db.put('comments', record);
+    this.emit('social_changed');
+    return record;
+  }
+
+  async toggleFollow(targetAgent: AgentPubKeyB64): Promise<boolean> {
+    const db = await this.ensureSeeded();
+    const currentAgent = await this.getCurrentAgent();
+    if (targetAgent === currentAgent) return false;
+
+    const key = `${currentAgent}::${targetAgent}`;
+    const existing = await db.get('follows', key);
+    if (existing) {
+      await db.delete('follows', key);
+      this.emit('social_changed');
+      return false;
+    }
+
+    await db.put('follows', {
+      key,
+      link: {
+        follower: currentAgent,
+        following: targetAgent,
+        createdAt: Date.now(),
+      },
+    });
+    this.emit('social_changed');
+    return true;
+  }
+
+  async listFollowing(agent: AgentPubKeyB64): Promise<AgentPubKeyB64[]> {
+    const db = await this.ensureSeeded();
+    const rows = await db.getAllFromIndex('follows', 'by-follower', agent);
+    return rows.map((r) => r.link.following);
+  }
+
+  async listProfiles(): Promise<Array<HolochainRecord<AthleteProfileEntry>>> {
+    const db = await this.ensureSeeded();
+    return db.getAll('profiles');
+  }
+
+  async listClubs(): Promise<Array<HolochainRecord<ClubEntry>>> {
+    const db = await this.ensureSeeded();
+    return db.getAll('clubs');
+  }
+
+  async listPrivacyZones(): Promise<PrivacyZone[]> {
+    const db = await this.ensureSeeded();
+    const zones = await db.getAll('privacyZones');
+    zones.sort((a, b) => b.createdAt - a.createdAt);
+    return zones;
+  }
+
+  async savePrivacyZone(zone: PrivacyZone): Promise<PrivacyZone> {
+    const db = await this.ensureSeeded();
+    await db.put('privacyZones', zone);
+    this.emit('privacy_zones_changed');
+    return zone;
+  }
+
+  async deletePrivacyZone(id: string): Promise<void> {
+    const db = await this.ensureSeeded();
+    await db.delete('privacyZones', id);
+    this.emit('privacy_zones_changed');
+  }
+
+  async getVaultSummary(): Promise<VaultSummary> {
+    const db = await this.ensureSeeded();
+    const [meta, currentAgent, allActivities, allPrivateRows, allZones] = await Promise.all([
+      db.get('meta', 'app_meta'),
+      this.getCurrentAgent(),
+      db.getAll('activities'),
+      db.getAll('privateData'),
+      db.getAll('privacyZones'),
+    ]);
+
+    const activePrivacyZoneCount = allZones.filter((z) => z.enabled).length;
+    const ownedActivities = allActivities.filter((a) => a.meta.author === currentAgent);
+    const ownedHashSet = new Set<string>(ownedActivities.map((a) => a.meta.originalActionHash));
+    const ownedPrivateMap = new Map<string, StoredPrivateRecord>();
+
+    let serialisedLocalBytes = 0;
+    for (const act of ownedActivities) {
+      serialisedLocalBytes += new Blob([JSON.stringify(act)]).size;
+    }
+
+    for (const row of allPrivateRows) {
+      if (ownedHashSet.has(row.originalActionHash)) {
+        ownedPrivateMap.set(row.originalActionHash, row);
+        serialisedLocalBytes += new Blob([JSON.stringify(row)]).size;
+      }
+    }
+
+    const encryptionEnabled = Boolean(meta?.vaultEncryption?.enabled);
+    const vaultUnlocked = !encryptionEnabled || this.vaultKey !== null;
+
+    const telemetryStatusByHash: Record<string, PrivateTelemetryStatus> = {};
+    const privacyZoneAppliedByHash: Record<string, boolean> = {};
+    const maskedPointCountByHash: Record<string, number> = {};
+
+    for (const act of ownedActivities) {
+      const hash = act.meta.originalActionHash;
+      const row = ownedPrivateMap.get(hash);
+      if (!row) {
+        telemetryStatusByHash[hash] = 'none';
+        privacyZoneAppliedByHash[hash] = false;
+        maskedPointCountByHash[hash] = 0;
+      } else if (isEncryptedPayload(row.data)) {
+        telemetryStatusByHash[hash] = this.vaultKey ? 'encrypted' : 'locked';
+        const maskedCount = row.maskedPointCount ?? 0;
+        maskedPointCountByHash[hash] = maskedCount;
+        // Never claim Masked when zero privacy zones are active or zero points were stripped
+        privacyZoneAppliedByHash[hash] = activePrivacyZoneCount > 0 && maskedCount > 0;
+      } else {
+        telemetryStatusByHash[hash] = 'stored';
+        const maskedCount = row.data.maskedPointCount ?? row.maskedPointCount ?? 0;
+        maskedPointCountByHash[hash] = maskedCount;
+        privacyZoneAppliedByHash[hash] = activePrivacyZoneCount > 0 && maskedCount > 0;
+      }
+    }
+
+    let storageQuotaBytes: number | undefined;
+    let estimatedBytesUsed = serialisedLocalBytes;
+    if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+      try {
+        const est = await navigator.storage.estimate();
+        if (typeof est.quota === 'number') storageQuotaBytes = est.quota;
+        if (typeof est.usage === 'number' && est.usage > estimatedBytesUsed) {
+          estimatedBytesUsed = est.usage;
+        }
+      } catch {
+        // Fallback to exact serialised size
+      }
+    }
+
+    const privateOnlyActivities = ownedActivities.filter(
+      (a) => a.entry.visibility === 'private',
+    ).length;
+    const restrictedActivities = ownedActivities.filter(
+      (a) => a.entry.visibility === 'followers' || a.entry.visibility === 'club',
+    ).length;
+    const publicActivities = ownedActivities.filter(
+      (a) => a.entry.visibility === 'public',
+    ).length;
+
+    return {
+      totalLocalActivities: ownedActivities.length,
+      storedRawTelemetryTracks: ownedPrivateMap.size,
+      privateOnlyActivities,
+      restrictedActivities,
+      publicActivities,
+      publishedPublicSummaries: restrictedActivities + publicActivities,
+      estimatedBytesUsed,
+      storageQuotaBytes,
+      encryptionEnabled,
+      vaultUnlocked,
+      telemetryStatusByHash,
+      privacyZoneAppliedByHash,
+      maskedPointCountByHash,
+      activePrivacyZoneCount,
+    };
+  }
+
+  async enableVaultEncryption(passphrase: string): Promise<void> {
+    const db = await this.ensureSeeded();
+    const meta = await db.get('meta', 'app_meta');
+    if (!meta) throw new Error('Local vault metadata not found.');
+
+    const { config, key } = await createVaultEncryptionConfig(passphrase);
+    const allPrivateRows = await db.getAll('privateData');
+
+    const encryptedRows: StoredPrivateRecord[] = [];
+    for (const row of allPrivateRows) {
+      let plain: PrivateActivityData;
+      if (isEncryptedPayload(row.data)) {
+        if (!this.vaultKey) {
+          throw new VaultLockedError();
+        }
+        plain = await decryptPrivateActivityData(this.vaultKey, row.data);
+      } else {
+        plain = row.data;
+      }
+      const enc = await encryptPrivateActivityData(key, plain);
+      const maskedCount = plain.maskedPointCount ?? 0;
+      encryptedRows.push({
+        originalActionHash: row.originalActionHash,
+        data: enc,
+        privacyZoneApplied: maskedCount > 0,
+        maskedPointCount: maskedCount,
+      });
+    }
+
+    const tx = db.transaction(['meta', 'privateData'], 'readwrite');
+    await tx.objectStore('meta').put({
+      ...meta,
+      vaultEncryption: config,
+    });
+    for (const row of encryptedRows) {
+      await tx.objectStore('privateData').put(row);
+    }
+    await tx.done;
+
+    this.vaultKey = key;
+    this.emit('vault_changed');
+  }
+
+  async lockVault(): Promise<void> {
+    this.vaultKey = null;
+    this.emit('vault_changed');
+  }
+
+  async unlockVault(passphrase: string): Promise<void> {
+    const db = await this.ensureSeeded();
+    const meta = await db.get('meta', 'app_meta');
+    if (!meta?.vaultEncryption?.enabled) {
+      this.vaultKey = null;
+      return;
+    }
+    const key = await unlockVaultKey(passphrase, meta.vaultEncryption);
+    this.vaultKey = key;
+    this.emit('vault_changed');
+  }
+
+  async getNetworkStatus(): Promise<NetworkStatus> {
+    const db = await this.ensureSeeded();
+    const meta = await db.get('meta', 'app_meta');
+    return {
+      mode: 'local_demo',
+      connected: true,
+      conductorUrl: DEFAULT_CONDUCTOR_URL,
+      agentPubKey: undefined,
+      localDemoId: meta?.localDemoId ?? 'local-demo-uninitialised',
+    };
+  }
+
+  async resetDemoData(): Promise<void> {
+    const db = await this.ensureSeeded();
+    const currentMeta = await db.get('meta', 'app_meta');
+    const nextDataset = generateRandomisedDemoDataset({
+      excludeHubId: currentMeta?.activeHub.id,
+    });
+    await this.writeSeedDataset(db, nextDataset);
+    this.emit('demo_reset');
+  }
+
+  async exportLocalActivitiesJson(): Promise<string> {
+    const db = await this.ensureSeeded();
+    const [meta, currentAgent, activities, privateRows, profiles, privacyZones] = await Promise.all([
+      db.get('meta', 'app_meta'),
+      this.getCurrentAgent(),
+      db.getAll('activities'),
+      db.getAll('privateData'),
+      db.getAll('profiles'),
+      db.getAll('privacyZones'),
+    ]);
+
+    const myActivities = activities
+      .filter((a) => a.meta.author === currentAgent)
+      .sort((a, b) => b.entry.startedAt - a.entry.startedAt);
+    const privateMap = new Map(privateRows.map((p) => [p.originalActionHash, p.data]));
+    const myProfile = profiles.find((p) => p.meta.author === currentAgent) ?? null;
+
+    const exportedActivities = [];
+    for (const record of myActivities) {
+      const raw = privateMap.get(record.meta.originalActionHash) ?? null;
+      let resolvedPrivate: PrivateActivityData | EncryptedPayload | null = raw;
+      if (raw && isEncryptedPayload(raw) && this.vaultKey) {
+        resolvedPrivate = await decryptPrivateActivityData(this.vaultKey, raw);
+      }
+      exportedActivities.push({
+        record,
+        privateData: resolvedPrivate,
+      });
+    }
+
+    const payload = {
+      schema: 'trailmesh.local-export.v0.2',
+      exportedAt: new Date().toISOString(),
+      mode: 'local_demo',
+      localDemoId: meta?.localDemoId,
+      activeDemoHub: meta?.activeHub,
+      vaultEncrypted: Boolean(meta?.vaultEncryption?.enabled),
+      vaultUnlockedDuringExport: !meta?.vaultEncryption?.enabled || this.vaultKey !== null,
+      profile: myProfile,
+      privacyZones,
+      activities: exportedActivities,
+    };
+
+    return JSON.stringify(payload, null, 2);
+  }
+}
