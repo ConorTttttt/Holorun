@@ -4,6 +4,7 @@ import { Crosshair, MapPin, Plus, Shuffle, Shield, Trash2 } from 'lucide-react';
 import {
   computeRandomisedMaskedCenter,
   createPrivacyZone,
+  effectiveMaskRadiusMetres,
   generateCirclePolygonCoords,
   rerandomisePrivacyZone,
 } from '../domain/privacyZones';
@@ -56,7 +57,20 @@ function PrivacyZonePickerMap({
   onSelectRef.current = onSelectLocation;
 
   const overlayData = useMemo(() => {
-    const circleRing = generateCirclePolygonCoords(maskedLat, maskedLng, radiusMetres, 48);
+    // Draw the circle that is ACTUALLY masked: centred on the randomised masked centre, with
+    // the effective radius that always covers the full configured radius around the true point.
+    const maskedRadius = effectiveMaskRadiusMetres({
+      id: 'preview',
+      label: '',
+      trueLat,
+      trueLng,
+      maskedCenterLat: maskedLat,
+      maskedCenterLng: maskedLng,
+      radiusMetres,
+      enabled: true,
+      createdAt: 0,
+    });
+    const circleRing = generateCirclePolygonCoords(maskedLat, maskedLng, maskedRadius, 48);
     return {
       circle: {
         type: 'Feature' as const,
@@ -240,8 +254,20 @@ function PrivacyZonePickerMap({
           Randomised offset circle
         </span>
       </div>
+      <div className="pointer-events-none absolute top-2 left-2 max-w-[70%] rounded-lg bg-white/90 dark:bg-[#141C24]/90 px-2 py-1 text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+        Map tiles come from OpenFreeMap, which can see the area you view. You can type coordinates instead.
+      </div>
     </div>
   );
+}
+
+/** User-safe message: typed vault/zone errors only, never raw (possibly conductor) strings. */
+function zoneErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error) {
+    if (err.name === 'VaultLockedError') return 'Unlock your Personal Data Vault to change Privacy Zones.';
+    if (err.message === 'Invalid privacy zone.') return 'Invalid Privacy Zone: check the coordinates and radius.';
+  }
+  return fallback;
 }
 
 export function PrivacyZonesManager() {
@@ -249,6 +275,8 @@ export function PrivacyZonesManager() {
 
   const [zones, setZones] = useState<PrivacyZone[]>([]);
   const [loading, setLoading] = useState(true);
+  /** 'locked': vault encrypted + locked (zones are encrypted at rest); 'error': unreadable. */
+  const [zonesUnavailable, setZonesUnavailable] = useState<null | 'locked' | 'error'>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const defaultLat = activeDemoHub?.lat ?? 54.6013;
@@ -265,18 +293,21 @@ export function PrivacyZonesManager() {
   const [saving, setSaving] = useState(false);
 
   const loadZones = useCallback(async () => {
-    if (backendMode !== 'local_demo') {
-      setLoading(false);
-      return;
-    }
+    // Both modes: Local Demo reads its demo DB, Network Mode reads the device-local
+    // Personal Data Vault (zones never leave this device).
     setLoading(true);
     try {
       const list = await repository.listPrivacyZones();
       setZones(list);
+      setZonesUnavailable(null);
+    } catch (err) {
+      setZones([]);
+      // Never display raw errors; only the typed locked state is distinguished.
+      setZonesUnavailable(err instanceof Error && err.name === 'VaultLockedError' ? 'locked' : 'error');
     } finally {
       setLoading(false);
     }
-  }, [backendMode, repository]);
+  }, [repository]);
 
   useEffect(() => {
     void loadZones();
@@ -310,7 +341,7 @@ export function PrivacyZonesManager() {
       setLabel('Home');
       showToast(`Privacy Zone "${zoneToSave.label}" saved with randomised offset centre.`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to save Privacy Zone.');
+      showToast(zoneErrorMessage(err, 'Unable to save Privacy Zone.'));
     } finally {
       setSaving(false);
     }
@@ -325,7 +356,7 @@ export function PrivacyZonesManager() {
           : `Enabled Privacy Zone "${zone.label}".`,
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to update Privacy Zone.');
+      showToast(zoneErrorMessage(err, 'Unable to update Privacy Zone.'));
     }
   };
 
@@ -335,7 +366,7 @@ export function PrivacyZonesManager() {
       await repository.savePrivacyZone(updated);
       showToast(`Re-randomised masked centre for "${zone.label}".`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to re-randomise Privacy Zone.');
+      showToast(zoneErrorMessage(err, 'Unable to re-randomise Privacy Zone.'));
     }
   };
 
@@ -345,7 +376,7 @@ export function PrivacyZonesManager() {
       setConfirmDeleteId(null);
       showToast('Privacy Zone removed.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to delete Privacy Zone.');
+      showToast(zoneErrorMessage(err, 'Unable to delete Privacy Zone.'));
     }
   };
 
@@ -359,7 +390,7 @@ export function PrivacyZonesManager() {
               Randomised Circular Privacy Zones
             </h2>
             <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5 max-w-2xl">
-              Hide sensitive start/finish locations (such as home or work) from shared public route polylines. Each zone shifts its masked circle centre by a randomised 20%–55% offset so your true location is never at the geometric centre.
+              Hide sensitive start/finish locations (such as home or work) from shared public route polylines. Each zone shifts its masked circle centre by a randomised 20%–55% offset so your true location is never at the geometric centre, and enlarges the masked circle so the full radius around your true location is always hidden. Routes are split where they enter a zone, never joined across it. Zone locations stay on this device{backendMode === 'holochain_network' ? ' (encrypted when vault encryption is on)' : ''}.
             </p>
           </div>
         </div>
@@ -525,6 +556,12 @@ export function PrivacyZonesManager() {
       {/* Existing Zones List */}
       {loading ? (
         <div className="h-16 rounded-xl bg-[#F8FAFC] dark:bg-[#0B1015] animate-pulse" />
+      ) : zonesUnavailable ? (
+        <div className="rounded-xl border border-dashed border-[#CBD5E1] dark:border-[#25313D] p-5 text-center text-xs text-[#64748B] dark:text-[#94A3B8]">
+          {zonesUnavailable === 'locked'
+            ? 'Your Personal Data Vault is locked. Unlock it to view or edit Privacy Zones. Routes cannot be published while zones are locked.'
+            : 'Privacy Zones could not be loaded on this device.'}
+        </div>
       ) : zones.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[#CBD5E1] dark:border-[#25313D] p-5 text-center text-xs text-[#64748B] dark:text-[#94A3B8]">
           No Privacy Zones configured yet. Add a zone around your home or workplace to strip sensitive GPS points from shared route summaries.
