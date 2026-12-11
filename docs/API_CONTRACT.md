@@ -175,7 +175,11 @@ All functions return `ExternResult<T>`. "Bounded" limits are enforced server-sid
 | `join_club` / `leave_club` | `ActionHash` | `ClubRecord` | self only, idempotent |
 | `list_club_members` | `ActionHash` | `Vec<AgentPubKey>` | deduped |
 | `list_my_clubs` | `()` | `Vec<ClubRecord>` | |
-| `get_club_feed` | `ClubFeedInput` | `Vec<ActivityRecord>` | members' **public** activities only |
+| `get_club_feed` | `ClubFeedInput` | `Vec<ActivityRecord>` | members' **public** activities only (≤ 100 members scanned) |
+
+No `delete_club` function in v1 (validation permits creator deletes for a future release).
+`leave_club` on a deleted club removes the caller's membership links, then returns `NOT_FOUND`.
+Scan bounds: following feed = self + ≤ 200 followed agents; ≤ 500 comment links per activity.
 
 The exhaustive callable list is `trailmesh_api::UI_CALLABLE_FUNCTIONS`; the dev launcher grants
 a signing capability for exactly these functions.
@@ -185,6 +189,8 @@ a signing capability for exactly these functions.
 - Coordinator: `wasm_error!(WasmErrorInner::Guest("TM_ERR:<CODE>: <message>"))`.
 - Validation: `ValidateCallbackResult::Invalid("TM_INVALID:<CODE>: <message>")`.
 - Messages never include entry content, coordinates, keys or secrets.
+- Out-of-range `limit` → `INVALID_INPUT`; batch inputs over 100 items (`get_profiles`,
+  `get_social_summaries`) → `LIMIT_EXCEEDED`.
 - Codes: `NOT_FOUND`, `NOT_AUTHOR`, `STALE_UPDATE`, `CONFIRMATION_REQUIRED`, `INVALID_INPUT`,
   `SELF_FOLLOW`, `TARGET_NOT_PUBLIC`, `LIMIT_EXCEEDED`, `INTERNAL`; validation codes are
   free-form upper-snake.
@@ -213,5 +219,6 @@ The frontend turns these into `RepositoryEvent`s. No remote signals in v1.
 ## Changelog
 
 - v1 (2026-12-11): initial contract.
+- v1.2 (2026-12-11): error-code bounds (§8), club edge behaviour and scan bounds (§7).
 - v1.1 (2026-12-11): index-link tag validation rule (§4), `next_before` semantics (§10),
   activity edge behaviour (§7). No wire-format change.
