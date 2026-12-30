@@ -180,15 +180,16 @@ async function cardFor(page: Page, title: string, scope: 'community' | 'mine' | 
   }
 }
 
-/** A ten-minute indoor run earlier today at a steady heart rate, as a watch would export it. */
-function indoorRunTcx(bpm: number): string {
+/** A ten-minute run earlier today at a steady heart rate, as a watch would export it. */
+function heartRateRunTcx(bpm: number): string {
   const midnight = new Date();
   midnight.setHours(0, 0, 0, 0);
   // Clamped to today, because the training calendar opens on today.
   const start = Math.max(midnight.getTime(), Date.now() - 15 * 60_000);
   const iso = (sec: number): string => new Date(start + sec * 1000).toISOString();
   const points = Array.from({ length: 121 }, (_, i) =>
-    `<Trackpoint><Time>${iso(i * 5)}</Time><DistanceMeters>${i * 15}</DistanceMeters>` +
+    `<Trackpoint><Time>${iso(i * 5)}</Time><Position><LatitudeDegrees>${(-30.5 + i * 0.000135).toFixed(6)}</LatitudeDegrees>` +
+    `<LongitudeDegrees>-15.25</LongitudeDegrees></Position><DistanceMeters>${i * 15}</DistanceMeters>` +
     `<HeartRateBpm><Value>${bpm}</Value></HeartRateBpm></Trackpoint>`).join('');
   return '<?xml version="1.0" encoding="UTF-8"?>' +
     '<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"><Activities>' +
@@ -400,8 +401,8 @@ async function main(): Promise<number> {
     const trainingTitle = `E2E training ${Date.now().toString(36)}`;
     currentPage = alice;
     await step('alice imports a heart-rate run; training shows its calendar day, load and zones after a reload', async () => {
-      const file = path.join(OUT, 'indoor-run.tcx');
-      fs.writeFileSync(file, indoorRunTcx(170));
+      const file = path.join(OUT, 'heart-rate-run.tcx');
+      fs.writeFileSync(file, heartRateRunTcx(170));
       await alice.getByRole('button', { name: /Import Activity/ }).first().click();
       await alice.getByTestId('import-file-input').setInputFiles(file);
       await alice.locator('#import-title').fill(trainingTitle, { timeout: 30_000 });
@@ -474,6 +475,8 @@ async function main(): Promise<number> {
       await alice.getByTestId('block-limits').waitFor({ timeout: 5_000 });
       await alice.getByTestId('block-athlete-confirm').click();
       await alice.getByTestId('block-athlete-dialog').waitFor({ state: 'detached', timeout: 60_000 });
+      // The dialog closes before the unfollow is written; this message follows it.
+      await alice.locator('text=/^Blocked Bob E2E\\. You can undo/').waitFor({ timeout: 30_000 });
 
       await alice.reload();
       await waitConnected(alice);
@@ -519,7 +522,7 @@ async function main(): Promise<number> {
       const backup = JSON.parse(fs.readFileSync(backupFile, 'utf8'));
       if (backup.profile?.entry?.displayName !== 'Alice E2E') throw new Error('profile missing from the export');
       // Only the public activity: the vault counts checked below are for one restored activity.
-      backup.activities = backup.activities.filter((a: { entry: { title: string } }) => a.entry.title === marker);
+      backup.activities = backup.activities.filter((a: { record: { entry: { title: string } } }) => a.record.entry.title === marker);
       // The activity was logged by hand, so give the backup a raw track and a zone to restore.
       const t0 = Date.now();
       backup.activities[0].telemetry = {
