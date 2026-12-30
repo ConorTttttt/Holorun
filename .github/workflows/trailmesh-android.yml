@@ -26,6 +26,43 @@ permissions:
   contents: read
 
 jobs:
+  # The conductor part on Linux: compiled zomes as on Android, interpreted zomes as iOS needs.
+  runtime:
+    name: in-app conductor (${{ matrix.wasm }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        wasm: [wasm-jit, wasm-interpreter]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: oven-sh/setup-bun@v2
+      - run: rustup toolchain install
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.hc-tools
+          key: hc-tools-${{ runner.os }}-${{ hashFiles('scripts/lib/tools.ts', 'rust-toolchain.toml') }}
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: runtime-${{ matrix.wasm }}-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock', 'rust-toolchain.toml') }}
+      - run: bun install --frozen-lockfile
+      - run: npm run holochain:setup
+      - run: npm run holochain:build
+      - run: npm run holochain:pack
+      - name: Format
+        working-directory: src-tauri
+        run: cargo fmt --check -p trailmesh_runtime -p trailmesh_app -p tauri-plugin-trailmesh-device
+      - name: Test
+        working-directory: src-tauri
+        run: cargo test --locked -p trailmesh_runtime --no-default-features --features ${{ matrix.wasm }}
+
   android:
     name: build + emulator test
     runs-on: ubuntu-latest
