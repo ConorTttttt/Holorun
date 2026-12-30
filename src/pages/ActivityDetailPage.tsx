@@ -64,6 +64,7 @@ import { DeletionRetentionNotice } from '../components/DeletionRetentionNotice';
 import { PublishConfirmDialog, type VisibilityDialogKind } from '../components/PublishConfirmDialog';
 import { requiredVisibilityDialog } from '../components/visibilityDialog';
 import { userSafeMessage } from '../holochain/errors';
+import { ActivityZonesPanel } from '../components/ActivityZonesPanel';
 import { ActivityRouteMap } from '../components/ActivityRouteMap';
 import { AthleteAvatar } from '../components/AthleteAvatar';
 import { HolochainDisconnectedState } from '../components/HolochainDisconnectedState';
@@ -1460,6 +1461,8 @@ export function ActivityDetailPage() {
                   )}
                 </div>
               </section>
+
+              {isOwner && <ActivityZonesPanel entry={record.entry} points={rawPoints} />}
             </>
           )}
         </div>

@@ -65,6 +65,7 @@ fixes were completed by the lead.
 | AppContext, pages, publish/restricted/deletion notices | Done (verified) | tsc clean; browser e2e |
 | Network status in Settings (real agent key, DNA hash, connection state) | Done (verified) | Browser e2e asserts `uhCAk…`/`uhC0k…` from the live conductor |
 | Local Demo Mode | Done (verified after fix) | QA bug B1 (infinite recursion in `syncStatus.ts`) fixed by lead; regression test added; production build renders all pages |
+| Training calendar, heart-rate/power zones, training load; settings kept in the vault | Done (verified in Local Demo; Network Mode unit only) | 2026-12-30: `tests/unit/domain/training.test.ts`, `tests/unit/privacy/trainingSettings.test.ts`; production build driven in headless Chromium (desktop light/dark, 375 px, vault locked). No DNA change |
 
 ## Phase 5 — QA
 | Suite | Result (executed here, 2026-12-11) |

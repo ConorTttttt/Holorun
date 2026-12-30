@@ -17,6 +17,7 @@ import type {
   PrivateActivityData,
   RepositoryEvent,
   RepositoryEventType,
+  TrainingSettings,
   VaultSummary,
 } from '../domain/types';
 import type { FitnessRepository, PublishOptions } from './FitnessRepository';
@@ -813,6 +814,37 @@ export class HolochainFitnessRepository implements FitnessRepository {
     const vault = await this.getVault();
     await vault.deletePrivacyZone(id);
     this.emit('privacy_zones_changed');
+  }
+
+  // ------------------------------------- on-device training analytics (no zome calls) ---
+
+  async getPrivateActivityData(
+    originalActionHash: ActionHashB64,
+  ): Promise<{ data?: PrivateActivityData; locked: boolean }> {
+    const { generation } = this.requireIdentity();
+    const vault = await this.getVault();
+    const row = await vault.getTelemetry(await vault.resolveIdentity(originalActionHash));
+    this.assertGeneration(generation);
+    return { data: row.data ?? undefined, locked: row.locked };
+  }
+
+  async getTrainingSettings(): Promise<{ settings: TrainingSettings; locked: boolean }> {
+    const { generation } = this.requireIdentity();
+    const vault = await this.getVault();
+    const result = await vault.getTrainingSettings();
+    this.assertGeneration(generation);
+    return result;
+  }
+
+  async saveTrainingSettings(settings: TrainingSettings): Promise<void> {
+    const vault = await this.getVault();
+    try {
+      await vault.saveTrainingSettings(settings);
+    } catch (err) {
+      if (isVaultLockedError(err)) throw new TrailMeshNetworkError('VAULT_LOCKED');
+      throw err;
+    }
+    this.emit('vault_changed');
   }
 
   private async listOwnActivities(): Promise<Array<HolochainRecord<ActivityEntry>>> {

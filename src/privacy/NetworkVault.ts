@@ -2,7 +2,7 @@
  * Network-Mode Personal Data Vault (owner: Agent 4; docs/SECURITY_MODEL.md §Vault).
  *
  * Device-local IndexedDB store for data that must never leave the device: raw telemetry
- * (`PrivateActivityData`), privacy-zone coordinates and identity redirects.
+ * (`PrivateActivityData`), privacy-zone coordinates, training settings and identity redirects.
  *
  * Isolation: one database per (DNA hash, agent key) pair, named
  * `trailmesh_net_vault_v1::<first 32 hex of SHA-256("trailmesh.net-vault.v1|dna|agent")>`.
@@ -11,7 +11,7 @@
  * an access-control boundary (see SECURITY_MODEL.md, "malicious web content").
  *
  * Encryption (optional, user-enabled): PBKDF2-SHA256 → AES-GCM-256 via `vaultCrypto.ts`.
- * When enabled, telemetry AND privacy zones are encrypted at rest with additional
+ * When enabled, telemetry, privacy zones AND training settings are encrypted at rest with additional
  * authenticated data binding them to this vault and record kind. The key lives only in
  * memory (non-extractable CryptoKey); passphrase and key are never persisted. While locked,
  * telemetry reads report `locked`, and zone reads/writes and telemetry writes throw
@@ -34,6 +34,7 @@ import {
   VaultLockedError,
   type AadEncryptedPayload,
 } from '../domain/vaultCrypto';
+import { validateTrainingSettings } from '../domain/training';
 import type {
   ActionHashB64,
   ActivityEntry,
@@ -43,6 +44,7 @@ import type {
   PrivacyZone,
   PrivateActivityData,
   PrivateTelemetryStatus,
+  TrainingSettings,
   VaultEncryptionConfig,
   VaultSummary,
 } from '../domain/types';
@@ -75,6 +77,8 @@ interface VaultMetaRow {
   scopeDigest: string;
   createdAt: number;
   encryption?: VaultEncryptionConfig;
+  /** Encrypted whenever `encryption` is enabled. */
+  trainingSettings?: TrainingSettings | AadEncryptedPayload;
 }
 
 interface TelemetryRow {
@@ -238,7 +242,7 @@ export class NetworkVault {
     if (this.#closed) throw new Error('Vault is closed.');
   }
 
-  #aad(kind: 'telemetry' | 'zone', id?: string): string {
+  #aad(kind: 'telemetry' | 'zone' | 'training', id?: string): string {
     return `trailmesh.net-vault.v1|${this.#digest}|${kind}${id !== undefined ? `|${id}` : ''}`;
   }
 
@@ -370,6 +374,44 @@ export class NetworkVault {
     });
   }
 
+  // ---- training settings ---------------------------------------------------
+
+  async #decodeTrainingSettings(meta: VaultMetaRow, key: CryptoKey | null): Promise<TrainingSettings | null> {
+    const stored = meta.trainingSettings;
+    if (!stored) return {};
+    if (!isEncryptedPayload(stored)) return stored;
+    if (!key) return null;
+    return decryptJson<TrainingSettings>(key, stored, this.#aad('training'));
+  }
+
+  async getTrainingSettings(): Promise<{ settings: TrainingSettings; locked: boolean }> {
+    this.#assertOpen();
+    const meta = await this.#meta();
+    if (meta.encryption?.enabled && !this.#key) return { settings: {}, locked: true };
+    const settings = await this.#decodeTrainingSettings(meta, this.#key);
+    return settings ? { settings, locked: false } : { settings: {}, locked: true };
+  }
+
+  saveTrainingSettings(settings: TrainingSettings): Promise<void> {
+    return this.#serial(async () => {
+      this.#assertOpen();
+      const clean = validateTrainingSettings(settings);
+      const before = (await this.#meta()).encryption;
+      if (before?.enabled && !this.#key) throw new VaultLockedError();
+      const stored = before?.enabled && this.#key ? await encryptJson(this.#key, clean, this.#aad('training')) : clean;
+      // Re-read inside the transaction: this row also holds the salt, so a stale write from
+      // here must never undo encryption that another tab enabled meanwhile.
+      const tx = this.#db.transaction('meta', 'readwrite');
+      const current = await tx.store.get(META_ID);
+      if (!current || current.encryption?.saltB64 !== before?.saltB64) {
+        await tx.done;
+        throw new VaultLockedError();
+      }
+      await tx.store.put({ ...current, trainingSettings: stored });
+      await tx.done;
+    });
+  }
+
   // ---- encryption ----------------------------------------------------------
 
   async getEncryptionState(): Promise<{ enabled: boolean; unlocked: boolean }> {
@@ -380,7 +422,7 @@ export class NetworkVault {
 
   /**
    * Enables encryption (or changes the passphrase when already enabled and unlocked) and
-   * re-encrypts all telemetry and zones. Passphrase and key are never persisted.
+   * re-encrypts all telemetry, zones and training settings. Passphrase and key are never persisted.
    */
   enableEncryption(passphrase: string): Promise<void> {
     return this.#serial(async () => {
@@ -413,8 +455,14 @@ export class NetworkVault {
         newZones.push(await this.#encodeZone(zone, key));
       }
 
+      const training = await this.#decodeTrainingSettings(meta, oldKey);
+      if (!training) throw new VaultLockedError();
+      const trainingSettings = meta.trainingSettings
+        ? await encryptJson(key, training, this.#aad('training'))
+        : undefined;
+
       const tx = this.#db.transaction(['meta', 'telemetry', 'zones'], 'readwrite');
-      await tx.objectStore('meta').put({ ...meta, encryption: config });
+      await tx.objectStore('meta').put({ ...meta, encryption: config, trainingSettings });
       for (const row of newTelemetry) await tx.objectStore('telemetry').put(row);
       for (const row of newZones) await tx.objectStore('zones').put(row);
       await tx.done;
@@ -607,6 +655,13 @@ export class NetworkVault {
       }
     }
 
+    let trainingSettings: TrainingSettings | { status: 'excluded' | 'locked' } = { status: 'excluded' };
+    if (includeTelemetry) {
+      const training = await this.getTrainingSettings();
+      if (training.locked) lockedItems.push('trainingSettings');
+      trainingSettings = training.locked ? { status: 'locked' } : training.settings;
+    }
+
     const redirects = (await this.#db.getAll('redirects')).map((r) => ({ from: r.from, to: r.to }));
 
     const bundle = {
@@ -616,7 +671,7 @@ export class NetworkVault {
       scope: { dnaHash: this.#scope.dnaHash, agentPubKey: this.#scope.agentPubKey },
       notice:
         includeTelemetry || includeZones
-          ? 'Contains sensitive device-local data (raw GPS/sensor telemetry and/or privacy-zone locations). Store it securely; it is NOT encrypted.'
+          ? 'Contains sensitive device-local data (raw GPS/sensor telemetry, training settings and/or privacy-zone locations). Store it securely; it is NOT encrypted.'
           : 'Contains your activity summaries only.',
       vault: {
         encryptionEnabled: enabled,
@@ -626,6 +681,7 @@ export class NetworkVault {
       },
       lockedItems,
       privacyZones,
+      trainingSettings,
       identityRedirects: redirects,
       activities,
     };

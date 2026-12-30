@@ -33,6 +33,7 @@ from whom, by which mechanism, and what is **not** protected.
 | Heart-rate samples | Vault (inside `rawGpsTrack` points) | None (only the optional aggregate `avg_heart_rate_bpm` is in summaries) | As raw GPS; `hideBiometrics` removes the aggregate too |
 | Power samples | Vault | None (optional aggregate only) | As above |
 | Cadence samples | Vault | None (optional aggregate only) | As above |
+| Training settings (max/resting heart rate, threshold power) | Vault (`meta` row); encrypted at rest when vault encryption is enabled | None | Not in any entry or profile; outgoing guard rejects the keys. Zones and training load are computed in memory and never stored |
 | Original imported files | Not stored; only `originalFileName`/`originalFileFormat` in the vault | None | Parsed in memory; file names never leave the vault |
 | Privacy-zone coordinates | Vault (`zones` store); encrypted at rest when vault encryption is enabled | None. Indirectly, the *shape* of masked gaps in public routes (§6) | Masking before publication; outgoing guard rejects `trueLat`/`maskedCenter*`/`privacyZones` keys |
 | Private profile preferences | Author source chain (`ProfilePreferences`, private entry) | Content not published; action metadata public | Private entry type |
@@ -168,7 +169,7 @@ can be hidden in v1; users are told that "private" means *content* privacy.
   script.
 - Stores: `meta` (scope digest, encryption config: salt/verifier/iterations — no secrets),
   `telemetry` (keyed by original action hash), `zones`, `redirects` (identity changes).
-- When encryption is enabled, telemetry **and privacy zones** are encrypted. While locked:
+- When encryption is enabled, telemetry, privacy zones **and training settings** are encrypted. While locked:
   `getTelemetry` → `{ locked: true }`; `putTelemetry`, `listPrivacyZones`, `savePrivacyZone`
   → `VaultLockedError` (zone listing throws even if there are no zones, so callers can never
   mistake "locked" for "no zones" and publish unmasked).
@@ -179,7 +180,7 @@ can be hidden in v1; users are told that "private" means *content* privacy.
   crypto runs outside the IDB transaction, then one transaction commits; a sweep encrypts any
   plaintext row another tab wrote meanwhile. Single-tab use is assumed.
 - `exportBundle` (schema `trailmesh.network-export.v1`) is user-authorised; includes
-  summaries, optionally telemetry and (by default with telemetry) zones **in plaintext**
+  summaries, optionally telemetry with training settings and (by default with telemetry) zones **in plaintext**
   with a warning; never keys, passphrases, salts, verifiers or ciphertext; lists items it
   could not decrypt in `lockedItems`.
 
