@@ -111,6 +111,10 @@ can be hidden in v1; users are told that "private" means *content* privacy.
   does not export. Only Rust can request it: the page has no permission for that command. If it
   cannot be decrypted the app stops with an error and never replaces it, because that would destroy
   the identity.
+- **No keystore file lock.** Lair normally locks its store so that two programs cannot write it. Rust
+  has no file locks on Android, so the app opens the store without one
+  (`src-tauri/runtime/src/keystore.rs`). Only this app can open its private folder, and it runs as one
+  process with one conductor.
 - **Backups are off** (`allowBackup`, data extraction rules), so private data is not copied to a
   cloud account. The cost: losing the phone loses the identity and everything not exported.
 - **Recordings** are raw GPS. The log is a plain file in the app's private no-backup folder,

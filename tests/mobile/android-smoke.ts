@@ -131,8 +131,16 @@ async function diagnose(): Promise<void> {
   const text = await page?.run<string>('document.body.innerText').catch(() => undefined);
   page?.close();
   console.log(`--- screen\n${text?.slice(0, 3000) ?? '(the page does not answer)'}`);
+  const print = (title: string, work: () => string) => {
+    try {
+      console.log(`--- ${title}\n${work().slice(-20_000)}`);
+    } catch {
+      console.log(`--- ${title}\n(not available)`);
+    }
+  };
+  print('files of the app', () => adb('shell', 'run-as', APP, 'ls', '-laR', 'no_backup', 'files', 'holochain'));
   const tags = ['AndroidRuntime:E', 'libc:F', 'DEBUG:F', 'RustStdoutStderr:*', 'Tauri/Console:*', 'chromium:E', '*:S'];
-  console.log(`--- device log\n${adb('logcat', '-d', '-t', '200', ...tags)}`);
+  print('device log', () => adb('logcat', '-d', ...tags));
 }
 
 const launch = () => adb('shell', 'am', 'start', '-W', '-n', `${APP}/.MainActivity`);
