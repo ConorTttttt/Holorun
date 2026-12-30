@@ -23,7 +23,7 @@ struct RequestInfo {
     requested_at: Timestamp,
 }
 
-/// `kind` and `body` as the zome's `PublishInput` / `Opened`.
+/// `kind` and `body` as the zome's `Opened`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 struct Content {
     kind: String,
@@ -32,8 +32,38 @@ struct Content {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+struct PublishInput {
+    kind: String,
+    #[serde(with = "serde_bytes")]
+    reference: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    body: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+struct ListSealedInput {
+    owner: AgentPubKey,
+    kind: String,
+    limit: u32,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+struct SharingInfo {
+    agent: AgentPubKey,
+    enabled: bool,
+    private_profile: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+struct Access {
+    owner: AgentPubKey,
+    approved: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
 struct SealedView {
     record: ActionHash,
+    entry_hash: EntryHash,
     created_at: Timestamp,
     epoch: u32,
     opened: Option<Content>,
@@ -144,10 +174,28 @@ trait Sharing: AsNet {
             .await
     }
 
+    /// Each text is its own item.
     async fn publish(&self, text: &str) -> Result<ActionHash, String> {
-        self.net()
-            .call(ALICE, ZOME, "publish_sealed", activity(text))
-            .await
+        self.publish_as(text, text).await
+    }
+
+    async fn publish_as(&self, reference: &str, text: &str) -> Result<ActionHash, String> {
+        let Content { kind, body } = activity(text);
+        let input = PublishInput {
+            kind,
+            reference: reference.as_bytes().to_vec(),
+            body,
+        };
+        self.net().call(ALICE, ZOME, "publish_sealed", input).await
+    }
+
+    async fn list(&self, who: usize, owner: usize) -> Result<Vec<SealedView>, String> {
+        let input = ListSealedInput {
+            owner: self.net().agent(owner),
+            kind: "activity".into(),
+            limit: 100,
+        };
+        self.net().call(who, ZOME, "list_sealed", input).await
     }
 
     /// Collect keys, then list `owner`'s records as `who`.
@@ -156,7 +204,7 @@ trait Sharing: AsNet {
         let _: u32 = net
             .call(who, ZOME, "collect_keys", net.agent(owner))
             .await?;
-        net.call(who, ZOME, "list_sealed", net.agent(owner)).await
+        self.list(who, owner).await
     }
 
     /// Wait until `who` has received `record`, then report what they can open.
@@ -198,15 +246,15 @@ async fn blocking_cuts_off_new_records_only() {
     let net = start(3).await;
     let mut sc = Scenarios::default();
 
+    let r = net.publish("too early").await;
+    sc.record(
+        "publishing with sharing off fails closed",
+        expect_err("publish", r, &["NOT_FOUND"]).map(|_| ()),
+    );
     let _: () = net
         .call(ALICE, ZOME, "enable_sharing", ())
         .await
         .expect("enable");
-    let r = net.publish("too early").await;
-    sc.record(
-        "publishing without an audience fails closed",
-        expect_err("publish", r, &["NO_AUDIENCE"]).map(|_| ()),
-    );
 
     sc.record("approve Bob", net.approve(BOB).await);
     let first = net.publish("first").await.expect("publish first");
@@ -345,7 +393,7 @@ async fn modified_clients_are_rejected() {
     let views = eventually!(
         "copy reaches Bob",
         60,
-        net.call::<_, Vec<SealedView>>(BOB, ZOME, "list_sealed", net.agent(CHARLIE))
+        net.list(BOB, CHARLIE)
             .await
             .map(|l| l.into_iter().find(|v| v.record == copy))
     );
@@ -404,6 +452,119 @@ async fn modified_clients_are_rejected() {
         "Charlie reads once approved",
         net.opens(CHARLIE, &record, "original").await,
     );
+    sc.finish();
+}
+
+/// What the app relies on: replacing, withdrawing, the private flag and request bookkeeping.
+#[tokio::test(flavor = "multi_thread")]
+async fn app_flows() {
+    let net = start(2).await;
+    let mut sc = Scenarios::default();
+    let info = |private: bool| {
+        let net = &net;
+        async move {
+            eventually!(
+                "flag reaches Bob",
+                60,
+                net.call::<_, Vec<SharingInfo>>(
+                    BOB,
+                    ZOME,
+                    "get_sharing_info",
+                    vec![net.agent(ALICE), net.agent(BOB)]
+                )
+                .await
+                .map(|l| {
+                    (l.len() == 2
+                        && l[0].agent == net.agent(ALICE)
+                        && l[0].enabled
+                        && l[0].private_profile == private
+                        && !l[1].enabled
+                        && !l[1].private_profile)
+                        .then_some(())
+                })
+            )
+        }
+    };
+    let access = |who: usize| {
+        let net = &net;
+        async move {
+            net.call::<_, Vec<Access>>(who, ZOME, "list_my_access", ())
+                .await
+        }
+    };
+
+    let r: Result<(), String> = net.call(ALICE, ZOME, "set_private_profile", true).await;
+    sc.record("Alice goes private, which turns sharing on", r);
+    sc.record("Bob sees that Alice is private", info(true).await);
+    let first = net.publish_as("run", "v1").await.expect("publish");
+    let second = net.publish_as("run", "v2").await.expect("republish");
+
+    let request = net.request(BOB).await.expect("request");
+    sc.record(
+        "Bob's request is pending",
+        access(BOB)
+            .await
+            .and_then(|a| check(a.len() == 1 && !a[0].approved, "wrong access")),
+    );
+    let r: Result<(), String> = net.call(ALICE, ZOME, "dismiss_request", request).await;
+    let left: Result<Vec<RequestInfo>, String> = net.call(ALICE, ZOME, "list_requests", ()).await;
+    sc.record(
+        "a dismissed request leaves the list",
+        r.and(left)
+            .and_then(|l| check(l.is_empty(), "still listed")),
+    );
+    sc.record("a new request can be approved", net.approve(BOB).await);
+    sc.record(
+        "Bob opens a record from before he followed",
+        net.opens(BOB, &second, "v2").await,
+    );
+    sc.record(
+        "Bob is approved",
+        access(BOB)
+            .await
+            .and_then(|a| check(a.len() == 1 && a[0].approved, "wrong access")),
+    );
+    sc.record(
+        "the replaced version is no longer listed",
+        eventually!(
+            "old version gone",
+            60,
+            net.list(BOB, ALICE)
+                .await
+                .map(|l| (l.len() == 1 && l.iter().all(|v| v.record != first)).then_some(()))
+        ),
+    );
+    let published: Result<Vec<serde_bytes::ByteBuf>, String> =
+        net.call(ALICE, ZOME, "list_published", ()).await;
+    sc.record(
+        "Alice's list has one item",
+        published.and_then(|p| check(p == vec![b"run".to_vec()], "wrong list")),
+    );
+    let reference = serde_bytes::ByteBuf::from(b"run".to_vec());
+    let r: Result<(), String> = net.call(ALICE, ZOME, "withdraw_sealed", reference).await;
+    sc.record("Alice withdraws the item", r);
+    sc.record(
+        "Bob no longer finds it",
+        eventually!(
+            "withdrawn",
+            60,
+            net.list(BOB, ALICE)
+                .await
+                .map(|l| l.is_empty().then_some(()))
+        ),
+    );
+    let r: Result<(), String> = net
+        .call(BOB, ZOME, "withdraw_request", net.agent(ALICE))
+        .await;
+    let after = access(BOB).await;
+    sc.record(
+        "Bob stops following",
+        r.and(after)
+            .and_then(|a| check(a.is_empty(), "still following")),
+    );
+    let r: Result<(), String> = net.call(ALICE, ZOME, "set_private_profile", false).await;
+    sc.record("Alice goes public again", r);
+    sc.record("Bob sees that Alice is public", info(false).await);
     sc.finish();
 }
 

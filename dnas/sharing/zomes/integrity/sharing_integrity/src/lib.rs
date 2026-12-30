@@ -28,6 +28,14 @@ pub struct SharingKey {
     pub public_key: X25519PubKey,
 }
 
+/// Published once an athlete turns sharing on, and whether their profile is private. Public, so
+/// others know to send a request instead of following. The newest one linked from the agent wins.
+#[hdk_entry_helper]
+#[derive(Clone, PartialEq)]
+pub struct SharingSettings {
+    pub private_profile: bool,
+}
+
 /// A request to follow `owner` privately. The mailbox number is readable by `owner` only.
 #[hdk_entry_helper]
 #[derive(Clone, PartialEq)]
@@ -97,6 +105,25 @@ pub enum PrivateFact {
     Removed {
         follower: AgentPubKey,
     },
+    /// The owner chose not to answer this request.
+    Dismissed {
+        request: ActionHash,
+    },
+    /// This agent withdrew its requests to `owner` and no longer reads their records.
+    Withdrawn {
+        owner: AgentPubKey,
+    },
+    /// Which sealed record carries which of the owner's items, so that a new version or a
+    /// withdrawal can remove the old one.
+    Published {
+        record: ActionHash,
+        link: ActionHash,
+        #[serde(with = "serde_bytes")]
+        reference: Vec<u8>,
+    },
+    Unpublished {
+        record: ActionHash,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -105,6 +132,7 @@ pub enum PrivateFact {
 #[unit_enum(UnitEntryTypes)]
 pub enum EntryTypes {
     SharingKey(SharingKey),
+    SharingSettings(SharingSettings),
     AccessRequest(AccessRequest),
     KeyEnvelope(KeyEnvelope),
     SealedRecord(SealedRecord),
@@ -117,12 +145,17 @@ pub enum EntryTypes {
 pub enum LinkTypes {
     /// athlete -> their SharingKey.
     AgentToSharingKey,
+    /// athlete -> their SharingSettings.
+    AgentToSettings,
     /// owner -> AccessRequest, created by the requester.
     OwnerToRequest,
     /// owner -> KeyEnvelope.
     OwnerToEnvelope,
-    /// owner -> SealedRecord.
+    /// owner -> SealedRecord holding an activity.
     OwnerToSealed,
+    /// owner -> SealedRecord holding their profile. Separate so that a profile is found without
+    /// opening every activity; it reveals when a private profile was edited, as a public one does.
+    OwnerToSealedProfile,
 }
 
 fn invalid(code: &str, msg: &str) -> ExternResult<ValidateCallbackResult> {
@@ -142,7 +175,7 @@ fn validate_entry(
     entry: &EntryTypes,
 ) -> ExternResult<ValidateCallbackResult> {
     match entry {
-        EntryTypes::SharingKey(_) => VALID,
+        EntryTypes::SharingKey(_) | EntryTypes::SharingSettings(_) => VALID,
         EntryTypes::AccessRequest(r) => {
             if &r.owner == author {
                 return invalid("SELF_REQUEST", "agents cannot request access to themselves");
@@ -204,7 +237,8 @@ fn validate_create_link(
         LinkTypes::AgentToSharingKey => UnitEntryTypes::SharingKey,
         LinkTypes::OwnerToRequest => UnitEntryTypes::AccessRequest,
         LinkTypes::OwnerToEnvelope => UnitEntryTypes::KeyEnvelope,
-        LinkTypes::OwnerToSealed => UnitEntryTypes::SealedRecord,
+        LinkTypes::AgentToSettings => UnitEntryTypes::SharingSettings,
+        LinkTypes::OwnerToSealed | LinkTypes::OwnerToSealedProfile => UnitEntryTypes::SealedRecord,
     };
     if record.action().entry_type() != Some(&EntryType::try_from(expected)?) {
         return invalid("BAD_LINK_TARGET", "link target has the wrong type");
@@ -263,7 +297,9 @@ fn validate_delete_link(
         );
     };
     match LinkTypes::from_type(data.zome_index, data.link_type)? {
-        Some(LinkTypes::OwnerToRequest) | Some(LinkTypes::OwnerToSealed) => VALID,
+        Some(
+            LinkTypes::OwnerToRequest | LinkTypes::OwnerToSealed | LinkTypes::OwnerToSealedProfile,
+        ) => VALID,
         _ => invalid("DELETE_FORBIDDEN", "this link type cannot be deleted"),
     }
 }

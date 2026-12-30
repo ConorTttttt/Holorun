@@ -1,0 +1,18 @@
+manifest_version: '0'
+name: trailmesh_sharing
+integrity:
+  # Set per network at install time, together with the trailmesh role.
+  network_seed: null
+  properties: null
+  zomes:
+  - name: sharing_integrity
+    hash: null
+    path: ../../target/wasm32-unknown-unknown/release/sharing_integrity.wasm
+    dependencies: null
+coordinator:
+  zomes:
+  - name: sharing
+    hash: null
+    path: ../../target/wasm32-unknown-unknown/release/sharing.wasm
+    dependencies:
+    - name: sharing_integrity

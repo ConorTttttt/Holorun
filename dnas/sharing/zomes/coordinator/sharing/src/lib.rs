@@ -137,10 +137,85 @@ fn my_sharing_key() -> ExternResult<Option<X25519PubKey>> {
     }
 }
 
-/// Create this agent's sharing key if it has none. Idempotent.
+/// Turn on sharing with approved followers. Idempotent. Sending a request also creates a sharing
+/// key, so the published settings, not the key, say that this athlete takes requests.
 #[hdk_extern]
 pub fn enable_sharing(_: ()) -> ExternResult<()> {
-    ensure_sharing_key().map(|_| ())
+    ensure_sharing_key()?;
+    let facts = facts()?;
+    if held_keys(&facts, &me()?).is_empty() {
+        new_epoch(&facts)?;
+    }
+    if private_profile_of(&me()?)?.is_none() {
+        publish_settings(false)?;
+    }
+    Ok(())
+}
+
+fn publish_settings(private_profile: bool) -> ExternResult<()> {
+    let hash = create_entry(EntryTypes::SharingSettings(SharingSettings {
+        private_profile,
+    }))?;
+    create_link(me()?, hash, LinkTypes::AgentToSettings, ())?;
+    Ok(())
+}
+
+/// Mark this athlete's profile private or public. Making it private enables sharing first.
+#[hdk_extern]
+pub fn set_private_profile(private_profile: bool) -> ExternResult<()> {
+    if private_profile {
+        enable_sharing(())?;
+    }
+    publish_settings(private_profile)
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct SharingInfo {
+    pub agent: AgentPubKey,
+    /// The athlete turned sharing on, so they can receive requests.
+    pub enabled: bool,
+    pub private_profile: bool,
+}
+
+/// Public sharing status of up to [`MAX_LISTED`] athletes, in the order asked.
+#[hdk_extern]
+pub fn get_sharing_info(agents: Vec<AgentPubKey>) -> ExternResult<Vec<SharingInfo>> {
+    if agents.len() > MAX_LISTED {
+        return Err(err("LIMIT_EXCEEDED", "too many items in one request"));
+    }
+    agents
+        .into_iter()
+        .map(|agent| {
+            let private_profile = private_profile_of(&agent)?;
+            Ok(SharingInfo {
+                enabled: private_profile.is_some(),
+                private_profile: private_profile.unwrap_or(false),
+                agent,
+            })
+        })
+        .collect()
+}
+
+/// `None` when this athlete never turned sharing on.
+fn private_profile_of(agent: &AgentPubKey) -> ExternResult<Option<bool>> {
+    let query =
+        LinkQuery::try_new(agent.clone(), LinkTypes::AgentToSettings)?.author(agent.clone());
+    let mut links = get_links(query, GetStrategy::Network)?;
+    links.sort_by_key(|l| (l.timestamp, l.create_link_hash.clone()));
+    let Some(target) = links
+        .last()
+        .and_then(|l| l.target.clone().into_action_hash())
+    else {
+        return Ok(None);
+    };
+    // The link says a setting exists. If its entry has not arrived yet, treat the profile as
+    // private: the only effect is that a follow is sent as a request.
+    let Some(record) = get(target, GetOptions::network())? else {
+        return Ok(Some(true));
+    };
+    Ok(Some(
+        app_entry::<SharingSettings>(&record)?.is_none_or(|s| s.private_profile),
+    ))
 }
 
 fn ensure_sharing_key() -> ExternResult<X25519PubKey> {
@@ -169,7 +244,7 @@ pub fn request_access(owner: AgentPubKey) -> ExternResult<ActionHash> {
     let owner_key = sharing_key_of(&owner)?
         .ok_or_else(|| err("NOT_FOUND", "this athlete has not enabled sharing"))?;
     let requester_key = ensure_sharing_key()?;
-    withdraw_request(owner.clone())?;
+    delete_request_links(&owner)?;
     let mailbox = random(MAILBOX_BYTES as u32)?;
     let sealed_mailbox =
         x_25519_x_salsa20_poly1305_encrypt(requester_key, owner_key, mailbox.clone().into())?;
@@ -194,14 +269,67 @@ pub fn request_access(owner: AgentPubKey) -> ExternResult<ActionHash> {
     Ok(request)
 }
 
-/// Stop listing this agent's requests to `owner`. Peers may keep copies.
-#[hdk_extern]
-pub fn withdraw_request(owner: AgentPubKey) -> ExternResult<()> {
-    let query = LinkQuery::try_new(owner, LinkTypes::OwnerToRequest)?.author(me()?);
+fn delete_request_links(owner: &AgentPubKey) -> ExternResult<()> {
+    let query = LinkQuery::try_new(owner.clone(), LinkTypes::OwnerToRequest)?.author(me()?);
     for link in get_links(query, GetStrategy::Network)? {
         delete_link(link.create_link_hash, GetOptions::network())?;
     }
     Ok(())
+}
+
+/// Stop following `owner` privately: withdraw the request and stop reading their records.
+/// Peers may keep copies of the request, and the owner still lists this agent as approved.
+#[hdk_extern]
+pub fn withdraw_request(owner: AgentPubKey) -> ExternResult<()> {
+    delete_request_links(&owner)?;
+    if requested(&facts()?).iter().any(|a| a.owner == owner) {
+        remember(PrivateFact::Withdrawn { owner })?;
+    }
+    Ok(())
+}
+
+/// One athlete this agent asked for access.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Access {
+    pub owner: AgentPubKey,
+    /// The owner has approved at least once. They may have removed this agent since.
+    pub approved: bool,
+}
+
+/// Athletes with a request that was not withdrawn. `approved` means a key is held for them, so it
+/// stays true for someone who was removed later: they can still open the older records.
+fn requested(facts: &[PrivateFact]) -> Vec<Access> {
+    let mut out: Vec<Access> = Vec::new();
+    for fact in facts {
+        match fact {
+            PrivateFact::Requested { owner, .. } => {
+                if !out.iter().any(|a| &a.owner == owner) {
+                    out.push(Access {
+                        owner: owner.clone(),
+                        approved: false,
+                    });
+                }
+            }
+            PrivateFact::Withdrawn { owner } => out.retain(|a| &a.owner != owner),
+            _ => {}
+        }
+    }
+    for access in &mut out {
+        access.approved = !held_keys(facts, &access.owner).is_empty();
+    }
+    out
+}
+
+/// Athletes this agent has asked for private access, oldest request first.
+#[hdk_extern]
+pub fn list_my_access(_: ()) -> ExternResult<Vec<Access>> {
+    Ok(requested(&facts()?))
+}
+
+/// Leave a request unanswered. The requester is not told.
+#[hdk_extern]
+pub fn dismiss_request(request: ActionHash) -> ExternResult<()> {
+    remember(PrivateFact::Dismissed { request })
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -217,7 +345,9 @@ pub fn list_requests(_: ()) -> ExternResult<Vec<RequestInfo>> {
     let handled: Vec<ActionHash> = facts()?
         .into_iter()
         .filter_map(|f| match f {
-            PrivateFact::Approved { request, .. } => Some(request),
+            PrivateFact::Approved { request, .. } | PrivateFact::Dismissed { request } => {
+                Some(request)
+            }
             _ => None,
         })
         .collect();
@@ -349,9 +479,9 @@ pub fn approve_request(request: ActionHash) -> ExternResult<()> {
         key: access.requester_key,
         mailbox: mailbox.clone(),
     };
-    let mut keys = held_keys(&facts, &me);
+    let keys = held_keys(&facts, &me);
     if keys.is_empty() {
-        keys.push(new_epoch(&facts)?);
+        return Err(err("NOT_FOUND", "sharing is not enabled"));
     }
     remember(PrivateFact::Approved {
         request,
@@ -475,6 +605,9 @@ struct Payload {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct PublishInput {
     pub kind: SealedKind,
+    /// The owner's own name for this item. A new version replaces the one with the same name.
+    #[serde(with = "serde_bytes")]
+    pub reference: Vec<u8>,
     #[serde(with = "serde_bytes")]
     pub body: Vec<u8>,
 }
@@ -497,14 +630,50 @@ fn unpad(padded: &[u8]) -> Option<&[u8]> {
     rest.get(..u32::from_be_bytes(*len) as usize)
 }
 
-/// Encrypt `body` for the current audience. Fails if there is no audience key: there is
-/// deliberately no unencrypted path in this zome.
+const MAX_REFERENCE_BYTES: usize = 64;
+
+/// The owner's live sealed records as `(reference, record, link)`.
+fn published(facts: &[PrivateFact]) -> Vec<(Vec<u8>, ActionHash, ActionHash)> {
+    let mut out = Vec::new();
+    for fact in facts {
+        match fact {
+            PrivateFact::Published {
+                record,
+                link,
+                reference,
+            } => out.push((reference.clone(), record.clone(), link.clone())),
+            PrivateFact::Unpublished { record } => out.retain(|(_, r, _)| r != record),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn unpublish(facts: &[PrivateFact], reference: &[u8]) -> ExternResult<()> {
+    for (_, record, link) in published(facts)
+        .into_iter()
+        .filter(|(r, ..)| r == reference)
+    {
+        delete_link(link, GetOptions::network())?;
+        delete_entry(record.clone())?;
+        remember(PrivateFact::Unpublished { record })?;
+    }
+    Ok(())
+}
+
+/// Encrypt `body` for the current audience, replacing any earlier version of the same item.
+/// Fails if sharing is off: there is deliberately no unencrypted path in this zome.
 #[hdk_extern]
 pub fn publish_sealed(input: PublishInput) -> ExternResult<ActionHash> {
+    if input.reference.is_empty() || input.reference.len() > MAX_REFERENCE_BYTES {
+        return Err(err("INVALID_INPUT", "reference length is out of range"));
+    }
     let owner = me()?;
-    let (epoch, key_ref) = held_keys(&facts()?, &owner)
+    let facts = facts()?;
+    let (epoch, key_ref) = held_keys(&facts, &owner)
         .pop()
-        .ok_or_else(|| err("NO_AUDIENCE", "approve a follower first"))?;
+        .ok_or_else(|| err("NOT_FOUND", "sharing is not enabled"))?;
+    unpublish(&facts, &input.reference)?;
     let payload = SerializedBytes::try_from(Payload {
         version: PAYLOAD_VERSION,
         owner: owner.clone(),
@@ -514,9 +683,36 @@ pub fn publish_sealed(input: PublishInput) -> ExternResult<ActionHash> {
     })
     .map_err(|e| wasm_error!(e))?;
     let sealed = x_salsa20_poly1305_encrypt(key_ref, pad(payload.bytes())?.into())?;
-    let hash = create_entry(EntryTypes::SealedRecord(SealedRecord { epoch, sealed }))?;
-    create_link(owner, hash.clone(), LinkTypes::OwnerToSealed, ())?;
-    Ok(hash)
+    let record = create_entry(EntryTypes::SealedRecord(SealedRecord { epoch, sealed }))?;
+    let link = create_link(owner, record.clone(), link_type_of(input.kind), ())?;
+    remember(PrivateFact::Published {
+        record: record.clone(),
+        link,
+        reference: input.reference,
+    })?;
+    Ok(record)
+}
+
+fn link_type_of(kind: SealedKind) -> LinkTypes {
+    match kind {
+        SealedKind::Activity => LinkTypes::OwnerToSealed,
+        SealedKind::Profile => LinkTypes::OwnerToSealedProfile,
+    }
+}
+
+/// Stop sharing one item. Followers who already fetched it may keep a copy. Idempotent.
+#[hdk_extern]
+pub fn withdraw_sealed(reference: serde_bytes::ByteBuf) -> ExternResult<()> {
+    unpublish(&facts()?, &reference)
+}
+
+/// References of every item this agent currently shares.
+#[hdk_extern]
+pub fn list_published(_: ()) -> ExternResult<Vec<serde_bytes::ByteBuf>> {
+    Ok(published(&facts()?)
+        .into_iter()
+        .map(|(reference, ..)| serde_bytes::ByteBuf::from(reference))
+        .collect())
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -529,6 +725,7 @@ pub struct Opened {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct SealedView {
     pub record: ActionHash,
+    pub entry_hash: EntryHash,
     pub created_at: Timestamp,
     pub epoch: u32,
     /// `None` when this agent holds no key for it, or it is not genuine.
@@ -559,23 +756,37 @@ fn open(
     }))
 }
 
-/// `owner`'s newest sealed records, opened where this agent holds the key. Call
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ListSealedInput {
+    pub owner: AgentPubKey,
+    pub kind: SealedKind,
+    pub limit: u32,
+}
+
+/// `owner`'s newest sealed records of one kind, opened where this agent holds the key. Call
 /// `collect_keys` first. Opened content is untrusted input: no peer has validated it.
 #[hdk_extern]
-pub fn list_sealed(owner: AgentPubKey) -> ExternResult<Vec<SealedView>> {
+pub fn list_sealed(input: ListSealedInput) -> ExternResult<Vec<SealedView>> {
+    let ListSealedInput { owner, kind, limit } = input;
+    if limit == 0 || limit as usize > MAX_LISTED {
+        return Err(err("INVALID_INPUT", "limit is out of range"));
+    }
     let keys = held_keys(&facts()?, &owner);
-    let query = LinkQuery::try_new(owner.clone(), LinkTypes::OwnerToSealed)?.author(owner.clone());
+    let query = LinkQuery::try_new(owner.clone(), link_type_of(kind))?.author(owner.clone());
     let mut links = get_links(query, GetStrategy::Network)?;
     links.sort_by_key(|l| std::cmp::Reverse((l.timestamp, l.create_link_hash.clone())));
     let mut out = Vec::new();
-    for link in links.into_iter().take(MAX_LISTED) {
+    for link in links.into_iter().take(limit as usize) {
         let Some(hash) = link.target.into_action_hash() else {
             continue;
         };
         let Some(record) = get(hash.clone(), GetOptions::network())? else {
             continue;
         };
-        let Some(sealed) = app_entry::<SealedRecord>(&record)? else {
+        let (Some(sealed), Some(entry_hash)) = (
+            app_entry::<SealedRecord>(&record)?,
+            record.action().entry_hash().cloned(),
+        ) else {
             continue;
         };
         let key_ref = keys
@@ -585,9 +796,11 @@ pub fn list_sealed(owner: AgentPubKey) -> ExternResult<Vec<SealedView>> {
         let opened = match key_ref {
             Some(key_ref) => open(&sealed, record.action().author(), key_ref)?,
             None => None,
-        };
+        }
+        .filter(|o| o.kind == kind);
         out.push(SealedView {
             record: hash,
+            entry_hash,
             created_at: record.action().timestamp(),
             epoch: sealed.epoch,
             opened,

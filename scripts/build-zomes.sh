@@ -3,7 +3,7 @@
 #
 #   npm run holochain:build          (= bash scripts/build-zomes.sh [extra cargo args])
 #
-# Output: target/wasm32-unknown-unknown/release/{trailmesh_integrity,activities,profiles,social,clubs}.wasm
+# Output: target/wasm32-unknown-unknown/release/{trailmesh_integrity,activities,profiles,social,clubs,sharing_integrity,sharing}.wasm
 #
 # Why the flags matter (DNA-hash tripwire):
 # - Panic location strings embed absolute source paths. Without --remap-path-prefix the
@@ -23,7 +23,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-ZOME_PACKAGES=(trailmesh_integrity activities profiles social clubs)
+ZOME_PACKAGES=(trailmesh_integrity activities profiles social clubs sharing_integrity sharing)
 
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 cargo_home="$(cd "$cargo_home" 2>/dev/null && pwd -P || printf '%s' "$cargo_home")"
