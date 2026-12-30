@@ -263,8 +263,10 @@ export function trailmeshSessionPlugin(opts: TrailMeshSessionPluginOptions): Plu
         appPort = await ensureAppInterface(admin, devOrigin, rt.installedAppId);
         appPorts.set(portKey, appPort);
       }
-      const main = await grantSigningCapability(admin, cellId, signingKey, UI_CALLABLE_FUNCTIONS);
-      const sharing = await grantSigningCapability(admin, sharingCellId, signingKey, SHARING_CALLABLE_FUNCTIONS);
+      const [main, sharing] = await Promise.all([
+        grantSigningCapability(admin, cellId, signingKey, UI_CALLABLE_FUNCTIONS),
+        grantSigningCapability(admin, sharingCellId, signingKey, SHARING_CALLABLE_FUNCTIONS),
+      ]);
       const grantKey = `${rt.runId}/${label}`;
       const previous = grants.get(grantKey) ?? [];
       const grant = { label, adminPort: agent.adminPort, rt };
