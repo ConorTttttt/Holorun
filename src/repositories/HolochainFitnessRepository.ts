@@ -55,6 +55,15 @@ import {
   type PublicationReport,
   type SanitisedSummary,
 } from '../privacy/publication';
+import type { ParsedBackup } from '../privacy/backup';
+import {
+  previewRestore,
+  runRestore,
+  type RestoreOptions,
+  type RestorePreview,
+  type RestoreResult,
+  type RestoreTarget,
+} from '../privacy/restore';
 import { assertSafeOutgoingPayload } from '../privacy/outgoingGuard';
 
 const SIGNAL_COALESCE_MS = 250;
@@ -107,6 +116,8 @@ export class HolochainFitnessRepository implements FitnessRepository {
   private pendingSignalTypes = new Set<RepositoryEventType>();
   private signalTimer: ReturnType<typeof setTimeout> | null = null;
   private lastState: ConnectionInfo['state'] = 'idle';
+  /** Data events are held back during a restore and sent once at the end. */
+  private restoring = false;
 
   constructor() {
     this.connection.addListener({
@@ -169,6 +180,7 @@ export class HolochainFitnessRepository implements FitnessRepository {
   }
 
   private emit(type: RepositoryEventType): void {
+    if (this.restoring && type !== 'network_changed') return;
     const event: RepositoryEvent = { type, timestamp: Date.now() };
     this.listeners.forEach((listener) => {
       try {
@@ -348,7 +360,11 @@ export class HolochainFitnessRepository implements FitnessRepository {
     }
     const vault = await this.getVault();
     if (privateData && (await vault.isLocked())) throw new TrailMeshNetworkError('VAULT_LOCKED');
-    const { summary } = await this.buildSummary(vault, entry, privateData);
+    const { summary } = await this.buildSummary(
+      vault,
+      entry,
+      options?.keepEntryRoute ? undefined : privateData,
+    );
 
     // Security review L6: write the telemetry to the vault BEFORE the zome commit (under a
     // pending local key), so a locked/unwritable vault aborts the save with nothing published,
@@ -853,8 +869,59 @@ export class HolochainFitnessRepository implements FitnessRepository {
     const { generation } = this.requireIdentity();
     const vault = await this.getVault();
     const own = await this.listOwnActivities();
-    const bundle = await vault.exportBundle(own, true);
+    const profile = await this.call('profiles.get_my_profile', null);
+    const bundle = await vault.exportBundle(own, true, profile ? mapProfileRecord(profile) : null);
     this.assertGeneration(generation);
     return bundle;
+  }
+
+  // ----------------------------------------------------------------- restore ---
+
+  private async restoreTarget(): Promise<RestoreTarget> {
+    const { agent, dnaHash } = this.requireIdentity();
+    const vault = await this.getVault();
+    return {
+      assertReady: async () => {
+        if (await vault.isLocked()) throw new TrailMeshNetworkError('VAULT_LOCKED');
+        // A reconnect is fine; another person's identity is not.
+        const now = this.requireIdentity();
+        if (now.agent !== agent || now.dnaHash !== dnaHash) throw new TrailMeshNetworkError('NOT_CONNECTED');
+      },
+      listOwnActivities: () => this.listOwnActivities(),
+      listTelemetryHashes: () => vault.listTelemetryHashes(),
+      putTelemetry: (hash, data) => vault.putTelemetry(hash, data),
+      createPrivateActivity: async (entry, data) => {
+        await this.createActivity({ ...entry, visibility: 'private' }, data, { keepEntryRoute: true });
+      },
+      listPrivacyZones: () => vault.listPrivacyZones(),
+      savePrivacyZone: async (zone) => {
+        await vault.savePrivacyZone(zone);
+      },
+      updateProfile: async (profile) => {
+        await this.updateProfile(profile);
+      },
+      isItemError: (err) =>
+        err instanceof TrailMeshNetworkError &&
+        (err.code === 'INVALID_INPUT' || err.code === 'VALIDATION_FAILED' || err.code === 'LIMIT_EXCEEDED'),
+    };
+  }
+
+  async previewRestore(backup: ParsedBackup): Promise<RestorePreview> {
+    return previewRestore(await this.restoreTarget(), backup);
+  }
+
+  async restoreBackup(backup: ParsedBackup, options?: RestoreOptions): Promise<RestoreResult> {
+    if (this.restoring) throw new TrailMeshNetworkError('UNSUPPORTED_OPERATION', 'A restore is already running.');
+    this.restoring = true;
+    try {
+      return await runRestore(await this.restoreTarget(), backup, options);
+    } finally {
+      this.restoring = false;
+      this.emit('privacy_zones_changed');
+      this.emit('activities_changed');
+      this.emit('vault_changed');
+      this.emit('social_changed');
+      if (options?.restoreProfile) this.emit('profile_changed');
+    }
   }
 }

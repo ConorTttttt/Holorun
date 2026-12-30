@@ -38,6 +38,7 @@ import type {
   ActionHashB64,
   ActivityEntry,
   AgentPubKeyB64,
+  AthleteProfileEntry,
   EncryptedPayload,
   HolochainRecord,
   PrivacyZone,
@@ -136,7 +137,7 @@ function normalisePassphrase(passphrase: string): string {
   return passphrase.normalize('NFC');
 }
 
-function validateZone(zone: PrivacyZone): PrivacyZone {
+export function validateZone(zone: PrivacyZone): PrivacyZone {
   const ok =
     zone &&
     typeof zone.id === 'string' &&
@@ -563,7 +564,11 @@ export class NetworkVault {
    */
   async exportBundle(
     ownActivities: Array<HolochainRecord<ActivityEntry>>,
-    opts: { includeTelemetry: boolean; includePrivacyZones?: boolean },
+    opts: {
+      includeTelemetry: boolean;
+      includePrivacyZones?: boolean;
+      profile?: HolochainRecord<AthleteProfileEntry> | null;
+    },
   ): Promise<string> {
     this.#assertOpen();
     const includeTelemetry = opts?.includeTelemetry === true;
@@ -625,11 +630,13 @@ export class NetworkVault {
         privacyZonesIncluded: includeZones && unlocked,
       },
       lockedItems,
+      profile: opts.profile ?? null,
       privacyZones,
       identityRedirects: redirects,
       activities,
     };
-    return JSON.stringify(bundle, null, 2);
+    // Compact: indentation multiplies the size of raw tracks and could exceed the string limit.
+    return JSON.stringify(bundle);
   }
 
   close(): void {

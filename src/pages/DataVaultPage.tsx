@@ -6,6 +6,7 @@ import {
   Eye,
   FileDown,
   HardDrive,
+  History,
   KeyRound,
   Lock,
   LockOpen,
@@ -42,6 +43,7 @@ import { requiredVisibilityDialog } from '../components/visibilityDialog';
 import { userSafeMessage } from '../holochain/errors';
 import { HolochainDisconnectedState } from '../components/HolochainDisconnectedState';
 import { PrivacyZonesManager } from '../components/PrivacyZonesManager';
+import { RestoreBackupDialog } from '../components/RestoreBackupDialog';
 import { RoutePolylineSvg } from '../components/RoutePolylineSvg';
 import { SportIcon } from '../components/SportIcon';
 
@@ -123,6 +125,7 @@ export function DataVaultPage() {
     kind: VisibilityDialogKind;
   } | null>(null);
   const [visibilityBusy, setVisibilityBusy] = useState(false);
+  const [restoreOpen, setRestoreOpen] = useState(false);
   const beginRequest = useRequestGuard();
   const isNetwork = backendMode === 'holochain_network';
 
@@ -330,7 +333,11 @@ export function DataVaultPage() {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      showToast('Complete Personal Data Vault exported as JSON.');
+      showToast(
+        summary && !summary.vaultUnlocked
+          ? 'Incomplete backup: your vault is locked, so your GPS routes are not in it. Unlock it and export again.'
+          : 'Complete Personal Data Vault exported as JSON.',
+      );
     } catch (err) {
       showToast(userSafeMessage(err, 'Unable to export Data Vault.'));
     }
@@ -347,6 +354,7 @@ export function DataVaultPage() {
 
   return (
     <div className="space-y-6">
+      {restoreOpen && <RestoreBackupDialog onClose={() => setRestoreOpen(false)} />}
       <PublishConfirmDialog
         open={pendingVisibility !== null}
         kind={pendingVisibility?.kind ?? 'publish'}
@@ -392,6 +400,14 @@ export function DataVaultPage() {
             >
               <Download className="h-3.5 w-3.5 text-[#2DD4BF]" aria-hidden="true" />
               Export Complete Vault (JSON)
+            </button>
+            <button
+              type="button"
+              onClick={() => setRestoreOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] dark:border-[#25313D] bg-[#F8FAFC] dark:bg-[#0B1015] hover:border-[#2DD4BF] px-3.5 py-2 text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] transition-colors cursor-pointer"
+            >
+              <History className="h-3.5 w-3.5 text-[#2DD4BF]" aria-hidden="true" />
+              Restore from Backup
             </button>
           </div>
         </div>

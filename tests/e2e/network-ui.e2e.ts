@@ -309,6 +309,55 @@ async function main(): Promise<number> {
         }
       });
     }
+    const backupFile = path.join(OUT, 'alice-backup.json');
+    await step('alice exports a backup; bob (a different identity) restores it as private', async () => {
+      await gotoNav(alice, 'Data Vault');
+      const [download] = await Promise.all([
+        alice.waitForEvent('download', { timeout: 30_000 }),
+        alice.getByRole('button', { name: /Export Complete Vault/ }).first().click(),
+      ]);
+      await download.saveAs(backupFile);
+      const backup = JSON.parse(fs.readFileSync(backupFile, 'utf8'));
+      if (backup.profile?.entry?.displayName !== 'Alice E2E') throw new Error('profile missing from the export');
+      // The activity was logged by hand, so give the backup a raw track and a zone to restore.
+      const t0 = Date.now();
+      backup.activities[0].telemetry = {
+        status: 'included',
+        data: {
+          rawGpsTrack: Array.from({ length: 200 }, (_, i) => ({ lat: 47.3 + i * 1e-4, lng: 8.5, time: t0 + i * 1000, hr: 140 })),
+          privacyZoneApplied: false,
+        },
+      };
+      backup.privacyZones = [{
+        id: 'pz_e2e', label: 'Home', trueLat: 47.3, trueLng: 8.5, maskedCenterLat: 47.301, maskedCenterLng: 8.5,
+        radiusMetres: 300, enabled: true, createdAt: t0,
+      }];
+      fs.writeFileSync(backupFile, JSON.stringify(backup));
+
+      currentPage = bob;
+      const added = async (): Promise<string> => {
+        await gotoNav(bob, 'Data Vault');
+        await bob.getByRole('button', { name: 'Restore from Backup' }).click();
+        await bob.getByTestId('restore-file-input').setInputFiles(backupFile);
+        await bob.getByTestId('restore-preview').waitFor({ timeout: 30_000 });
+        return (await bob.getByTestId('restore-new-activities').textContent())?.trim() ?? '';
+      };
+      if ((await added()) !== '1') throw new Error('preview should offer 1 activity');
+      await bob.screenshot({ path: path.join(OUT, 'restore-preview.png') });
+      await bob.getByTestId('restore-confirm-button').click();
+      await bob.getByTestId('restore-finished').waitFor({ timeout: 60_000 });
+      await bob.getByRole('button', { name: 'Done' }).click();
+      // A reload reads everything back from the real conductor and the on-disk vault.
+      await bob.reload();
+      await waitConnected(bob);
+      await gotoNav(bob, 'Data Vault');
+      await bob.waitForFunction(
+        () => document.querySelector('[data-testid="vault-private-only"]')?.textContent?.trim() === '1' &&
+          document.querySelector('[data-testid="vault-raw-tracks"]')?.textContent?.trim() === '1' &&
+          document.querySelector('[data-testid="vault-public-activities"]')?.textContent?.trim() === '0',
+        undefined, { timeout: 60_000 });
+      if ((await added()) !== '0') throw new Error('a second restore should add nothing');
+    });
     await aliceCtx.close();
     await bobCtx.close();
 

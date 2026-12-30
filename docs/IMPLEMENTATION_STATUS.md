@@ -63,6 +63,7 @@ fixes were completed by the lead.
 | `HolochainFitnessRepository` replaces the stub | Done (verified) | Browser e2e Network Mode 10/10 against real conductors |
 | AppContext, pages, publish/restricted/deletion notices | Done (verified) | tsc clean; browser e2e |
 | Network status in Settings (real agent key, DNA hash, connection state) | Done (verified) | Browser e2e asserts `uhCAk…`/`uhC0k…` from the live conductor |
+| Restore from backup (activities, raw tracks, privacy zones; optional profile, units and goals) | Done (verified) | `tests/unit/repositories/backupRestore.test.ts`; browser e2e: exported by Alice, restored by Bob on a second real conductor (2026-12-30, 17/17). No DNA change |
 | Local Demo Mode | Done (verified after fix) | QA bug B1 (infinite recursion in `syncStatus.ts`) fixed by lead; regression test added; production build renders all pages |
 
 ## Phase 5 — QA

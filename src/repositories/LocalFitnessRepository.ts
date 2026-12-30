@@ -40,6 +40,15 @@ import type {
 } from '../domain/types';
 import type { FitnessRepository, PublishOptions } from './FitnessRepository';
 import { LocalRepositoryError } from '../holochain/errors';
+import { LOCAL_EXPORT_SCHEMA, type ParsedBackup } from '../privacy/backup';
+import {
+  previewRestore,
+  runRestore,
+  type RestoreOptions,
+  type RestorePreview,
+  type RestoreResult,
+  type RestoreTarget,
+} from '../privacy/restore';
 
 interface StoredMetaState {
   id: 'app_meta';
@@ -116,6 +125,8 @@ export class LocalFitnessRepository implements FitnessRepository {
   /** In-memory only AES-GCM CryptoKey — never persisted to IndexedDB or localStorage */
   private vaultKey: CryptoKey | null = null;
   private updateQueue: Promise<unknown> = Promise.resolve();
+  /** Data events are held back during a restore and sent once at the end. */
+  private restoring = false;
 
   private getDb(): Promise<IDBPDatabase<TrailMeshDB>> {
     if (!this.dbPromise) {
@@ -253,6 +264,7 @@ export class LocalFitnessRepository implements FitnessRepository {
   }
 
   private emit(type: RepositoryEventType): void {
+    if (this.restoring) return;
     const event: RepositoryEvent = { type, timestamp: Date.now() };
     this.listeners.forEach((listener) => {
       try {
@@ -1004,6 +1016,7 @@ export class LocalFitnessRepository implements FitnessRepository {
     const privateMap = new Map(privateRows.map((p) => [p.originalActionHash, p.data]));
     const myProfile = profiles.find((p) => p.meta.author === currentAgent) ?? null;
 
+    const demoHashes = new Set<string>(meta?.demoRecordHashes ?? []);
     const exportedActivities = [];
     for (const record of myActivities) {
       const raw = privateMap.get(record.meta.originalActionHash) ?? null;
@@ -1014,11 +1027,12 @@ export class LocalFitnessRepository implements FitnessRepository {
       exportedActivities.push({
         record,
         privateData: resolvedPrivate,
+        isDemoData: demoHashes.has(record.meta.originalActionHash),
       });
     }
 
     const payload = {
-      schema: 'trailmesh.local-export.v0.2',
+      schema: LOCAL_EXPORT_SCHEMA,
       exportedAt: new Date().toISOString(),
       mode: 'local_demo',
       localDemoId: meta?.localDemoId,
@@ -1031,5 +1045,55 @@ export class LocalFitnessRepository implements FitnessRepository {
     };
 
     return JSON.stringify(payload, null, 2);
+  }
+
+  private async restoreTarget(): Promise<RestoreTarget> {
+    const db = await this.ensureSeeded();
+    return {
+      assertReady: async () => {
+        const meta = await db.get('meta', 'app_meta');
+        if (meta?.vaultEncryption?.enabled && !this.vaultKey) throw new VaultLockedError();
+      },
+      listOwnActivities: async () => this.listActivities({ author: await this.getCurrentAgent() }),
+      listTelemetryHashes: async () => (await db.getAllKeys('privateData')).map(String),
+      putTelemetry: async (hash, data) => {
+        const maskedCount = data.maskedPointCount ?? 0;
+        await db.put('privateData', {
+          originalActionHash: hash,
+          data: this.vaultKey ? await encryptPrivateActivityData(this.vaultKey, data) : data,
+          privacyZoneApplied: maskedCount > 0,
+          maskedPointCount: maskedCount,
+        });
+      },
+      createPrivateActivity: async (entry, data) => {
+        await this.createActivity({ ...entry, visibility: 'private' }, data);
+      },
+      listPrivacyZones: () => this.listPrivacyZones(),
+      savePrivacyZone: async (zone) => {
+        await this.savePrivacyZone(zone);
+      },
+      updateProfile: async (profile) => {
+        await this.updateProfile(profile);
+      },
+      isItemError: () => false,
+    };
+  }
+
+  async previewRestore(backup: ParsedBackup): Promise<RestorePreview> {
+    return previewRestore(await this.restoreTarget(), backup);
+  }
+
+  async restoreBackup(backup: ParsedBackup, options?: RestoreOptions): Promise<RestoreResult> {
+    if (this.restoring) throw new LocalRepositoryError('A restore is already running.');
+    this.restoring = true;
+    try {
+      return await runRestore(await this.restoreTarget(), backup, options);
+    } finally {
+      this.restoring = false;
+      this.emit('privacy_zones_changed');
+      this.emit('activities_changed');
+      this.emit('vault_changed');
+      if (options?.restoreProfile) this.emit('profile_changed');
+    }
   }
 }
