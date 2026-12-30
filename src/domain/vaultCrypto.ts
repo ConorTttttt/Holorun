@@ -57,7 +57,7 @@ function getSubtle(): SubtleCrypto {
   return subtle;
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
+export function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i += 1) {
     binary += String.fromCharCode(bytes[i]);
@@ -65,7 +65,7 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
+export function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   const binary = atob(b64);
   const buffer = new ArrayBuffer(binary.length);
   const bytes = new Uint8Array(buffer);
@@ -75,14 +75,14 @@ function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-function randomBytes(length: number): Uint8Array<ArrayBuffer> {
+export function randomBytes(length: number): Uint8Array<ArrayBuffer> {
   const buffer = new ArrayBuffer(length);
   const arr = new Uint8Array(buffer);
   globalThis.crypto.getRandomValues(arr);
   return arr;
 }
 
-async function deriveAesGcmKey(
+export async function deriveAesGcmKey(
   passphrase: string,
   salt: Uint8Array<ArrayBuffer>,
   iterations: number,

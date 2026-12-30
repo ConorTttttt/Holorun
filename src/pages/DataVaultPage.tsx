@@ -46,6 +46,7 @@ import { HolochainDisconnectedState } from '../components/HolochainDisconnectedS
 import { PrivacyZonesManager } from '../components/PrivacyZonesManager';
 import { RestoreBackupDialog } from '../components/RestoreBackupDialog';
 import { RoutePolylineSvg } from '../components/RoutePolylineSvg';
+import { SaveBackupDialog } from '../components/SaveBackupDialog';
 import { SportIcon } from '../components/SportIcon';
 
 function formatBytes(bytes: number): string {
@@ -128,6 +129,7 @@ export function DataVaultPage() {
   } | null>(null);
   const [visibilityBusy, setVisibilityBusy] = useState(false);
   const [restoreOpen, setRestoreOpen] = useState(false);
+  const [saveOpen, setSaveOpen] = useState(false);
   const beginRequest = useRequestGuard();
   const isNetwork = backendMode === 'holochain_network';
 
@@ -329,28 +331,6 @@ export function DataVaultPage() {
     }
   };
 
-  const handleExportCompleteVaultJson = async () => {
-    try {
-      const json = await repository.exportLocalActivitiesJson();
-      const blob = new Blob([json], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `trailmesh-complete-vault-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      showToast(
-        summary && !summary.vaultUnlocked
-          ? 'Incomplete backup: your vault is locked, so your GPS routes are not in it. Unlock it and export again.'
-          : 'Complete Personal Data Vault exported as JSON.',
-      );
-    } catch (err) {
-      showToast(userSafeMessage(err, 'Unable to export Data Vault.'));
-    }
-  };
-
   if (!isRepositoryReady) {
     return (
       <div className="space-y-6">
@@ -362,6 +342,7 @@ export function DataVaultPage() {
 
   return (
     <div className="space-y-6">
+      {saveOpen && <SaveBackupDialog repository={repository} onClose={() => setSaveOpen(false)} />}
       {restoreOpen && <RestoreBackupDialog onClose={() => setRestoreOpen(false)} />}
       <PublishConfirmDialog
         open={pendingVisibility !== null}
@@ -407,11 +388,11 @@ export function DataVaultPage() {
             </button>
             <button
               type="button"
-              onClick={() => void handleExportCompleteVaultJson()}
+              onClick={() => setSaveOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] dark:border-[#25313D] bg-[#F8FAFC] dark:bg-[#0B1015] hover:border-[#2DD4BF] px-3.5 py-2 text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] transition-colors cursor-pointer"
             >
               <Download className="h-3.5 w-3.5 text-[#2DD4BF]" aria-hidden="true" />
-              Export Complete Vault (JSON)
+              Save Backup
             </button>
             <button
               type="button"
@@ -545,7 +526,7 @@ export function DataVaultPage() {
         <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/8 px-4 py-3 text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
           <AlertTriangle className="h-4 w-4 text-amber-500 mt-0.5 shrink-0" aria-hidden="true" />
           <span>
-            <strong className="font-semibold">Important local-first notice:</strong> TrailMesh has no central servers and cannot reset forgotten passphrases. If you lose your vault passphrase, encrypted GPS tracks are permanently unrecoverable. Browser storage may also be cleared if you wipe site data — export regular JSON backups.
+            <strong className="font-semibold">Important local-first notice:</strong> TrailMesh has no central servers and cannot reset forgotten passphrases. If you lose your vault passphrase, encrypted GPS tracks are permanently unrecoverable. Browser storage may also be cleared if you wipe site data — save backups regularly.
           </span>
         </div>
 
@@ -947,11 +928,11 @@ export function DataVaultPage() {
           <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-[#E2E8F0] dark:border-[#25313D]">
             <button
               type="button"
-              onClick={() => void handleExportCompleteVaultJson()}
+              onClick={() => setSaveOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] dark:border-[#25313D] px-3.5 py-2 text-xs font-medium text-[#0F172A] dark:text-[#F1F5F9] hover:border-[#2DD4BF] cursor-pointer"
             >
               <Download className="h-3.5 w-3.5 text-[#2DD4BF]" aria-hidden="true" />
-              Export Complete Vault (JSON)
+              Save Backup
             </button>
             <button
               type="button"

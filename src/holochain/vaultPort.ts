@@ -7,6 +7,7 @@ import type {
   ActionHashB64,
   ActivityEntry,
   AthleteProfileEntry,
+  HiddenAthlete,
   HolochainRecord,
   PrivacyZone,
   PrivateActivityData,
@@ -49,7 +50,7 @@ export interface VaultPort {
   exportBundle(
     own: Array<HolochainRecord<ActivityEntry>>,
     includeTelemetry: boolean,
-    profile: HolochainRecord<AthleteProfileEntry> | null,
+    extras: { profile: HolochainRecord<AthleteProfileEntry> | null; hiddenAthletes: readonly HiddenAthlete[] },
   ): Promise<string>;
   close(): void;
 }
@@ -118,8 +119,8 @@ export async function openVaultPort(scope: VaultScopeInput): Promise<VaultPort> 
     },
     resolveIdentity: async (hash) => (await vault.resolveIdentity(hash)) as ActionHashB64,
     summarise: async (own) => vault.summarise(own),
-    exportBundle: async (own, includeTelemetry, profile) =>
-      vault.exportBundle(own, { includeTelemetry, profile }),
+    exportBundle: async (own, includeTelemetry, extras) =>
+      vault.exportBundle(own, { includeTelemetry, ...extras }),
     close: () => {
       vault.close();
     },

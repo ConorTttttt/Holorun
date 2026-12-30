@@ -8,15 +8,19 @@
  */
 import { NETWORK_EXPORT_SCHEMA, validateZone } from './NetworkVault';
 import { buildPublicationPayload } from './publication';
+import { validateTrainingSettings } from '../domain/training';
 import { isEncryptedPayload } from '../domain/vaultCrypto';
 import {
   ALL_ACTIVITY_TYPES,
   type ActivityEntry,
   type ActivityType,
+  type AgentPubKeyB64,
   type AthleteProfileEntry,
   type GPSPoint,
+  type HiddenAthlete,
   type PrivacyZone,
   type PrivateActivityData,
+  type TrainingSettings,
 } from '../domain/types';
 
 export const LOCAL_EXPORT_SCHEMA = 'trailmesh.local-export.v0.2';
@@ -24,6 +28,7 @@ export const LOCAL_EXPORT_SCHEMA = 'trailmesh.local-export.v0.2';
 export const MAX_BACKUP_BYTES = 500 * 1024 * 1024;
 const MAX_ACTIVITIES = 50_000;
 const MAX_ZONES = 1_000;
+const MAX_HIDDEN = 10_000;
 const MAX_TRACK_POINTS = 1_000_000;
 
 export type BackupMode = 'holochain_network' | 'local_demo';
@@ -52,11 +57,21 @@ export interface ParsedBackup {
   privacyZones: PrivacyZone[];
   zonesLocked: boolean;
   profile?: AthleteProfileEntry;
-  /** The file holds training settings, which this version cannot restore. */
-  hasTrainingSettings: boolean;
+  trainingSettings?: TrainingSettings;
+  /** Muted and blocked athletes. */
+  hiddenAthletes: Array<Omit<HiddenAthlete, 'hiddenAt'>>;
+  /** Training settings or muted/blocked entries in the file could not be read. */
+  settingsDamaged: boolean;
 }
 
-export type BackupErrorReason = 'too_large' | 'not_a_backup' | 'wrong_mode' | 'damaged_zones' | 'too_many_items';
+export type BackupErrorReason =
+  | 'too_large'
+  | 'not_a_backup'
+  | 'wrong_mode'
+  | 'damaged_zones'
+  | 'too_many_items'
+  | 'wrong_password'
+  | 'password_too_short';
 
 const MESSAGES: Record<BackupErrorReason, string> = {
   too_large: 'This file is too large to restore in the browser (500 MB limit).',
@@ -65,6 +80,8 @@ const MESSAGES: Record<BackupErrorReason, string> = {
     'This backup was made in the other mode. Local Demo and Network backups are kept separate, so switch mode and try again.',
   damaged_zones:
     'A privacy zone in this backup is damaged. Nothing was restored, because your routes could lose their protection.',
+  wrong_password: 'That password does not open this backup. If you are sure it is right, the file may be damaged.',
+  password_too_short: 'Choose a longer backup password.',
   too_many_items: 'This backup holds more items than TrailMesh can restore.',
 };
 
@@ -209,6 +226,33 @@ function readZones(v: unknown): { zones: PrivacyZone[]; locked: boolean } {
   throw new BackupError('damaged_zones');
 }
 
+function readTrainingSettings(v: unknown): { settings?: TrainingSettings; damaged: boolean } {
+  const raw = asObject(v);
+  if (!raw || raw.status !== undefined) return { damaged: false };
+  try {
+    const settings = validateTrainingSettings(raw as TrainingSettings);
+    return { settings: Object.keys(settings).length > 0 ? settings : undefined, damaged: false };
+  } catch {
+    return { damaged: true };
+  }
+}
+
+const NETWORK_AGENT = /^uhCAk[A-Za-z0-9_-]{48}$/;
+
+function readHiddenAthletes(v: unknown, mode: BackupMode): { list: ParsedBackup['hiddenAthletes']; damaged: boolean } {
+  if (v === undefined) return { list: [], damaged: false };
+  if (!Array.isArray(v) || v.length > MAX_HIDDEN) return { list: [], damaged: true };
+  const list: ParsedBackup['hiddenAthletes'] = [];
+  for (const item of v as unknown[]) {
+    const raw = asObject(item);
+    const agent = str(raw?.agent, 200);
+    if (!raw || !agent || (mode === 'holochain_network' && !NETWORK_AGENT.test(agent))) continue;
+    if (raw.level !== 'muted' && raw.level !== 'blocked') continue;
+    list.push({ agent: agent as AgentPubKeyB64, level: raw.level, displayName: str(raw.displayName, 120) });
+  }
+  return { list, damaged: list.length < v.length };
+}
+
 /** Parses a backup for `mode`. Throws `BackupError`; writes nothing. */
 export function parseBackup(json: string, mode: BackupMode): ParsedBackup {
   let root: Json | null;
@@ -258,7 +302,8 @@ export function parseBackup(json: string, mode: BackupMode): ParsedBackup {
   }
 
   const exportedAt = typeof root.exportedAt === 'string' ? Date.parse(root.exportedAt) : Number.NaN;
-  const training = asObject(root.trainingSettings);
+  const training = readTrainingSettings(root.trainingSettings);
+  const hidden = readHiddenAthletes(root.hiddenAthletes, fileMode);
   return {
     mode: fileMode,
     exportedAt: Number.isFinite(exportedAt) ? exportedAt : undefined,
@@ -269,6 +314,8 @@ export function parseBackup(json: string, mode: BackupMode): ParsedBackup {
     privacyZones: zones,
     zonesLocked: locked,
     profile: readProfile(root.profile),
-    hasTrainingSettings: training !== null && training.status === undefined && Object.keys(training).length > 0,
+    trainingSettings: training.settings,
+    hiddenAthletes: hidden.list,
+    settingsDamaged: training.damaged || hidden.damaged,
   };
 }
