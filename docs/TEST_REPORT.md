@@ -22,7 +22,7 @@ loopback bootstrap/relay), *browser* (headless Chrome driving the real UI), *not
 | Browser e2e, Network Mode (10 steps) | browser + genuine network (2 conductors) | `HOLOCHAIN_BIN_DIR=… npx tsx tests/e2e/network-ui.e2e.ts` | **10/10 PASS** (re-run by lead after fixes) |
 | Browser e2e, Local Demo Mode S14/S15 + mobile (6 steps) | browser | same | **6/6 PASS after B1 fix** (failed 6/6 before; §5) |
 | `npm run holochain:test` (full pipeline) | all of the above except e2e | `npm run holochain:test` | **exit 0, all 5 stages PASS** (§6) |
-| CI workflow `.github/workflows/trailmesh.yml` | — | — | **not executed** (no GitHub runner here); YAML parses |
+| CI workflow `.github/workflows/trailmesh.yml` | — | — | PASS on GitHub ([run](https://github.com/ConorTttttt/Holorun/actions/runs/52644736894), 2026-12-30): both jobs green, DNA hash identical to local builds |
 
 ## 2. Unit tests (vitest, `vitest.config.ts`)
 
@@ -229,8 +229,8 @@ still read "Loading..." when checked); this is a weak assertion.
   dependency line in the shared `Cargo.lock`. No integrity/DNA files touched; DNA hash unchanged.
 - Resources: first Sweettest compile 11 min 13 s; iroh-pin rebuild 3 min 13 s; `target/sweettest` ≈ 5.1 GB,
   `target/qa-probe` 282 MB; peak RAM well under 15 GB (`free`: ≥ 6 GB free during runs); disk 32 % used.
-- CI workflow (`.github/workflows/trailmesh.yml`, `working-directory: trailmesh`): typecheck + unit + build
-  job and a holochain job (setup, fmt, `npm run holochain:test`). **Not executed here.**
+- CI workflow (`.github/workflows/trailmesh.yml`): typecheck + unit + build
+  job and a holochain job (setup, fmt, `npm run holochain:test`). First GitHub run passed 2026-12-30 (38 min, empty caches).
 - `cargo fmt --check`: clean for every crate except `trailmesh_integrity`. That crate is
   deliberately left unformatted: reformatting it changed the integrity WASM (sha256
   `4b3d36…` → `c67456…`) and would change the DNA hash. It was reverted and rebuilt
@@ -238,7 +238,6 @@ still read "Loading..." when checked); this is a weak assertion.
 - Integrity unit tests: `cargo test -p trailmesh_integrity --lib` → 21 passed.
 
 ## 9. Not executed
-- CI workflow on GitHub (no runner).
 - Club scenarios (create/join/leave across agents): not covered by any multi-agent suite.
 - Multi-device and identity recovery: out of scope.
 - Disk-level proof that private content is absent from peers' databases: inconclusive (encrypted DBs).
