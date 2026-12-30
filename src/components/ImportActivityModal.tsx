@@ -168,6 +168,7 @@ function ImportRoutePreviewSvg({
 export function ImportActivityModal() {
   const {
     importModalOpen,
+    recordedActivity,
     closeImportModal,
     repository,
     backendMode,
@@ -209,7 +210,8 @@ export function ImportActivityModal() {
     setParseError(null);
     setSaveError(null);
     setVaultIsLocked(false);
-    setParsed(null);
+    if (recordedActivity) applyParsedResult(recordedActivity.parsed);
+    else setParsed(null);
     setApplyZones(true);
 
     setZonesUnavailable(false);
@@ -227,7 +229,7 @@ export function ImportActivityModal() {
     } else {
       setPrivacyZones([]);
     }
-  }, [importModalOpen, isRepositoryReady, repository]);
+  }, [importModalOpen, isRepositoryReady, repository, recordedActivity]);
 
   const applyParsedResult = (result: ParsedImportActivity) => {
     setParsed(result);
@@ -344,7 +346,14 @@ export function ImportActivityModal() {
       confirmPublic: confirmed && entry.visibility === 'public',
       shareBodyStats,
     });
-    if (isNetwork) {
+    if (recordedActivity) {
+      recordedActivity.onSaved();
+      showToast(
+        isNetwork && entry.visibility === 'public'
+          ? 'Saved. The summary you confirmed is public; the full recording stays on this phone.'
+          : 'Saved privately on this phone.',
+      );
+    } else if (isNetwork) {
       showToast(
         entry.visibility === 'public'
           ? `Imported ${parsed?.originalFileName ?? 'activity'}: sanitised summary published; raw track kept in your vault.`
@@ -409,10 +418,12 @@ export function ImportActivityModal() {
               id="import-modal-title"
               className="text-lg font-semibold text-[#0F172A] dark:text-[#F1F5F9]"
             >
-              Import Activity
+              {recordedActivity ? 'Save Recording' : 'Import Activity'}
             </h2>
             <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
-              100% client-side .GPX, .FIT &amp; .TCX parsing — your raw telemetry never leaves this device.
+              {recordedActivity
+                ? 'Closing this keeps the recording, so you can save it later.'
+                : '100% client-side .GPX, .FIT & .TCX parsing — your raw telemetry never leaves this device.'}
             </p>
           </div>
           <button
@@ -426,7 +437,9 @@ export function ImportActivityModal() {
         </div>
 
         {/* Tabs */}
-        <div className="flex items-center gap-1 border-b border-[#E2E8F0] dark:border-[#25313D] px-6 pt-2 bg-[#F8FAFC] dark:bg-[#10171F]">
+        <div
+          className={`${recordedActivity ? 'hidden' : 'flex'} items-center gap-1 border-b border-[#E2E8F0] dark:border-[#25313D] px-6 pt-2 bg-[#F8FAFC] dark:bg-[#10171F]`}
+        >
           <button
             type="button"
             onClick={() => setActiveTab('file')}
@@ -573,13 +586,15 @@ export function ImportActivityModal() {
                         </span>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setParsed(null)}
-                      className="text-xs font-medium text-[#D94E1F] dark:text-[#FF8559] hover:underline cursor-pointer"
-                    >
-                      Choose Another File
-                    </button>
+                    {!recordedActivity && (
+                      <button
+                        type="button"
+                        onClick={() => setParsed(null)}
+                        className="text-xs font-medium text-[#D94E1F] dark:text-[#FF8559] hover:underline cursor-pointer"
+                      >
+                        Choose Another File
+                      </button>
+                    )}
                   </div>
 
                   {/* Route Preview */}

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "default",
+  "description": "What the bundled TrailMesh UI may do. Remote pages get nothing.",
+  "windows": ["main"],
+  "permissions": ["core:default", "trailmesh-device:default"]
+}

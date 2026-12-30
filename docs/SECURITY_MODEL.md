@@ -97,6 +97,36 @@ can be hidden in v1; users are told that "private" means *content* privacy.
   typed codes (`src/holochain/errors.ts`) and the broker returns codes only.
   `redactForLog()` (`src/privacy/outgoingGuard.ts`) must wrap anything logged.
 
+## 5a. The mobile app (`src-tauri/`)
+
+- **No dev broker, no admin interface.** The conductor runs inside the app process. The only port
+  it opens is one app interface on `127.0.0.1`. It accepts the app page's exact origin and a
+  single-use token that expires after 30 s. Another app on the phone can reach the port but has no
+  token.
+- **Signing stays native.** The page asks `sign_zome_call` to sign; Rust refuses any function that
+  is not in `UI_CALLABLE_FUNCTIONS` and signs with the agent key in Lair. The page never holds a
+  signing key or capability secret, and no grants are written to the source chain. Script injected
+  into the page can still call the UI functions while the app is open (as in the browser).
+- **Keystore secret.** 32 random bytes, encrypted with an AES-256-GCM key that the Android Keystore
+  does not export. Only Rust can request it: the page has no permission for that command. If it
+  cannot be decrypted the app stops with an error and never replaces it, because that would destroy
+  the identity.
+- **No keystore file lock.** Lair normally locks its store so that two programs cannot write it. Rust
+  has no file locks on Android, so the app opens the store without one
+  (`src-tauri/runtime/src/keystore.rs`). Only this app can open its private folder, and it runs as one
+  process with one conductor.
+- **Backups are off** (`allowBackup`, data extraction rules), so private data is not copied to a
+  cloud account. The cost: losing the phone loses the identity and everything not exported.
+- **Recordings** are raw GPS. The log is a plain file in the app's private no-backup folder,
+  protected by Android's app isolation and storage encryption but **not** by the vault passphrase. It
+  is deleted after saving or on request. The activity says "TrailMesh phone app", not the phone
+  model.
+- **Servers.** With none configured the app points Holochain at a closed loopback port, so it does not
+  fall back to public servers. Server URLs must be `https://`; plain HTTP is accepted only for this
+  device and an emulator's host computer.
+- **Test APKs are debug builds**: a computer the phone trusts over USB can inspect the page and read
+  the app's files. Use them with data you can afford to show.
+
 ## 6. GPS privacy
 
 ### Mechanism (`src/domain/privacyZones.ts`, `src/privacy/publication.ts`)

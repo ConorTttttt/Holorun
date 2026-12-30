@@ -1,6 +1,6 @@
 # TrailMesh — implementation status
 
-Last updated: 2026-12-11 (lead architect). Status words: **Done (verified)** = executed and
+Last updated: 2026-12-30. Status words: **Done (verified)** = executed and
 observed here; **Done (unverified)** = implemented, not executed; **Partial**; **Blocked**;
 **Not started**. Nothing is marked verified without a recorded command and result. Full test
 evidence: `docs/TEST_REPORT.md`.
@@ -75,6 +75,20 @@ fixes were completed by the lead.
 | Feature | Status | Evidence |
 |---|---|---|
 | Mute and block (device-local, no DNA change) | Done; not run against a real conductor | `tests/unit/privacy/hiddenAthletes.test.ts`; Local Demo checked in a browser |
+
+## Mobile app (Android first)
+How it works and how to build it: `docs/MOBILE.md`. No DNA change.
+
+| Feature | Status | Evidence |
+|---|---|---|
+| Android app package | Done (verified) | CI builds aarch64 and x86_64 test APKs; the x86_64 one was installed and used on an Android 14 emulator, 2026-12-30 ([run](https://github.com/ConorTttttt/Holorun/actions/runs/52846328069)) |
+| Conductor 0.7.2 inside the app: identity, data and wrong-passphrase refusal across restarts | Done (verified) | `cargo test -p trailmesh_runtime` on Linux with compiled zomes |
+| The same with interpreted zomes, as iOS requires | Done (verified on Linux only) | Same tests with `wasm-interpreter`, on Linux, not on an iPhone |
+| Record with GPS, screen off, app killed, save as private activity | Done (verified on an emulator) | `RecordingStoreTest` 4/4; `tests/unit/mobile` 11/11; `tests/mobile/android-smoke.ts` on an Android 14 emulator |
+| First launch | Works, slow | 85 s until usable on the CI emulator (20 s to start Holochain, the rest compiling zomes); 8 s after that |
+| Use on a real phone (battery, GPS accuracy, vendor task killers) | Not started | |
+| Phones reaching each other | Blocked | Needs a bootstrap server and a relay chosen by the owner |
+| iPhone app | Not started | Needs Swift versions of `src-tauri/device`, a Mac and an Apple Developer account |
 
 ## Phase 5 — QA
 | Suite | Result (executed here, 2026-12-11) |

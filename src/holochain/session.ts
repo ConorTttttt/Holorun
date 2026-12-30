@@ -6,27 +6,39 @@
  * Security: the signing key pair is generated in the browser; only the PUBLIC signing key is
  * sent. The cap secret returned by the broker is held in memory only (never persisted or
  * logged). Error bodies are reduced to a typed code; free-form text is never surfaced.
+ *
+ * In the installed mobile app there is no broker: the conductor runs in the app itself, which
+ * issues the session and signs every call natively, so the page holds no signing key or secret.
  */
 import type { AgentPubKeyB64, NetworkErrorCode } from '../domain/types';
 import { INSTALLED_APP_ID, ROLE_NAME } from './contract';
 import { TrailMeshNetworkError } from './errors';
 import { bytesToStandardBase64, decodeHash, standardBase64ToBytes } from './mappers';
+import { isNativeApp, nativeErrorCode, requestNativeSession } from '../mobile/native';
 
 export const SESSION_ENDPOINT = '/__trailmesh/session';
 export const AGENTS_ENDPOINT = '/__trailmesh/agents';
 export const SESSION_REQUEST_TIMEOUT_MS = 10_000;
 
+/** Stands in for the dev identity label, which the mobile app does not have. */
+export const NATIVE_AGENT_LABEL = 'this-phone';
+/** The first launch creates databases and keys and compiles the app's rules. */
+export const NATIVE_SESSION_TIMEOUT_MS = 180_000;
+
 /** Parsed, validated session. `capSecret` must stay in memory only. */
 export interface RuntimeSession {
   appWebsocketUrl: string;
   token: number[];
-  capSecret: Uint8Array;
+  /** Absent in the mobile app, which signs calls natively. */
+  capSecret?: Uint8Array;
   cellId: [Uint8Array, Uint8Array];
   installedAppId: string;
   roleName: string;
   agentLabel: string;
   agentPubKey: AgentPubKeyB64;
   dnaHash: string;
+  /** Mobile app only: false when the build has no servers, so nobody else can be reached. */
+  hasServers?: boolean;
 }
 
 const AGENT_LABEL_RE = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -90,6 +102,7 @@ async function readErrorCode(res: Response): Promise<string | undefined> {
 }
 
 export async function fetchRuntimeAgents(): Promise<string[]> {
+  if (isNativeApp()) return [NATIVE_AGENT_LABEL];
   const res = await fetchWithTimeout(AGENTS_ENDPOINT, { method: 'GET', headers: { Accept: 'application/json' } }, SESSION_REQUEST_TIMEOUT_MS);
   if (!res.ok) {
     throw new TrailMeshNetworkError(mapBrokerError(res.status, await readErrorCode(res)));
@@ -109,12 +122,16 @@ function isStr(v: unknown): v is string {
   return typeof v === 'string' && v.length > 0;
 }
 
-/** Validates the broker response shape. Exported for unit tests. */
-export function parseSessionResponse(body: unknown, requestedLabel: string): RuntimeSession {
+/** Validates the broker (or native) response shape. Exported for unit tests. */
+export function parseSessionResponse(
+  body: unknown,
+  requestedLabel: string,
+  source: 'broker' | 'native' = 'broker',
+): RuntimeSession {
   const bad = () => new TrailMeshNetworkError('INVALID_CONFIGURATION');
   if (!body || typeof body !== 'object') throw bad();
   const b = body as Record<string, unknown>;
-  if (!isStr(b.appWebsocketUrl) || !isStr(b.capSecret) || !Array.isArray(b.token) || !Array.isArray(b.cellId)) {
+  if (!isStr(b.appWebsocketUrl) || !Array.isArray(b.token) || !Array.isArray(b.cellId)) {
     throw bad();
   }
   let url: URL;
@@ -131,14 +148,14 @@ export function parseSessionResponse(body: unknown, requestedLabel: string): Run
   const [dnaB64, agentB64] = b.cellId as unknown[];
   if (!isStr(dnaB64) || !isStr(agentB64)) throw bad();
   let cellId: [Uint8Array, Uint8Array];
-  let capSecret: Uint8Array;
+  let capSecret: Uint8Array | undefined;
   try {
     cellId = [decodeHash(dnaB64, 'dna'), decodeHash(agentB64, 'agent')];
-    capSecret = standardBase64ToBytes(b.capSecret);
+    if (source === 'broker') capSecret = standardBase64ToBytes(isStr(b.capSecret) ? b.capSecret : '');
   } catch {
     throw bad();
   }
-  if (capSecret.length !== 64) throw bad();
+  if (capSecret && capSecret.length !== 64) throw bad();
   const installedAppId = isStr(b.installedAppId) ? b.installedAppId : '';
   const roleName = isStr(b.roleName) ? b.roleName : '';
   if (installedAppId !== INSTALLED_APP_ID || roleName !== ROLE_NAME) {
@@ -156,6 +173,7 @@ export function parseSessionResponse(body: unknown, requestedLabel: string): Run
     agentLabel: isStr(b.agentLabel) ? b.agentLabel : requestedLabel,
     agentPubKey: agentB64 as AgentPubKeyB64,
     dnaHash: dnaB64,
+    hasServers: typeof b.hasServers === 'boolean' ? b.hasServers : undefined,
   };
 }
 
@@ -188,4 +206,26 @@ export async function requestRuntimeSession(agentLabel: string, signingKey: Uint
     throw new TrailMeshNetworkError('INVALID_CONFIGURATION');
   }
   return parseSessionResponse(body, agentLabel);
+}
+
+/** Starts the conductor inside the mobile app if needed, and opens a session with it. */
+export async function requestNativeRuntimeSession(): Promise<RuntimeSession> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new TrailMeshNetworkError('CONNECTION_TIMEOUT')), NATIVE_SESSION_TIMEOUT_MS);
+  });
+  try {
+    return parseSessionResponse(
+      await Promise.race([requestNativeSession(), timeout]),
+      NATIVE_AGENT_LABEL,
+      'native',
+    );
+  } catch (err) {
+    if (err instanceof TrailMeshNetworkError) throw err;
+    const code = nativeErrorCode(err);
+    if (code === 'DEVICE_KEY_UNAVAILABLE') throw new TrailMeshNetworkError('AUTHENTICATION_FAILED');
+    throw new TrailMeshNetworkError(mapBrokerError(400, code));
+  } finally {
+    clearTimeout(timer);
+  }
 }

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="recording_channel">Activity recording</string>
+    <string name="recording_active">Recording your activity</string>
+    <string name="recording_paused">Recording paused</string>
+    <string name="recording_detail">Your route stays on this phone.</string>
+</resources>

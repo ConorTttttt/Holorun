@@ -2,6 +2,7 @@ import { ActivityFormModal } from './components/ActivityFormModal';
 import { AppShell } from './components/AppShell';
 import { BlockAthleteDialog } from './components/BlockAthleteDialog';
 import { ImportActivityModal } from './components/ImportActivityModal';
+import { RecordActivity } from './components/RecordActivity';
 import { SetupGuide } from './components/SetupGuide';
 import { ActivitiesPage } from './pages/ActivitiesPage';
 import { ActivityDetailPage } from './pages/ActivityDetailPage';
@@ -11,6 +12,7 @@ import { ExplorePage } from './pages/ExplorePage';
 import { HomePage } from './pages/HomePage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TrainingPage } from './pages/TrainingPage';
+import { isNativeApp } from './mobile/native';
 import { AppProvider, useApp } from './repositories/AppContext';
 import { DeviceFolderProvider } from './repositories/DeviceFolderContext';
 
@@ -64,6 +66,7 @@ export default function App() {
           <TrailMeshRouter />
         </AppShell>
         <ActivityDialogs />
+        {isNativeApp() && <RecordActivity />}
         <BlockAthleteDialog />
         <SetupGuide />
       </DeviceFolderProvider>

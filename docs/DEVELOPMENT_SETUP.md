@@ -125,6 +125,8 @@ reconnect.
 
 ## 5. Future work: packaging for Windows and macOS (not implemented)
 
+The Android app (`docs/MOBILE.md`) already embeds the conductor this way and is a starting point.
+
 The browser-plus-Vite session broker is a development tool. A packaged app would more likely
 be a desktop shell (for example Tauri via the `@holochain/client` Tauri transport, or
 Electron) that:

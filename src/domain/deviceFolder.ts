@@ -694,7 +694,8 @@ export class DeviceFolderWatcher {
   private async settledRefresh(): Promise<void> {
     if (!(await this.refresh()) || this.state.settling === 0) return;
     this.setState({ loading: true });
-    await new Promise((resolve) => setTimeout(resolve, this.options.settleMs));
+    // A timer can fire just before the clock says so, and the files would still count as copying.
+    await new Promise((resolve) => setTimeout(resolve, this.options.settleMs + 5));
     await this.refresh();
   }
 

@@ -973,6 +973,7 @@ export class HolochainFitnessRepository implements FitnessRepository {
       dnaHash: info.dnaHash,
       runtimeAgentLabel: info.agentLabel,
       appCompatible: info.appCompatible,
+      hasServers: info.hasServers,
       lastConnectedAt: info.lastConnectedAt,
       lastActivityAt: info.lastActivityAt,
       observedRemoteAuthors: connected ? this.observedRemoteAuthors.size : undefined,

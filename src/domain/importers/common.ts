@@ -15,7 +15,7 @@ export class ImportError extends Error {
   }
 }
 
-export type ImportFileFormat = 'GPX' | 'FIT' | 'TCX';
+export type ImportFileFormat = 'GPX' | 'FIT' | 'TCX' | 'Recorded';
 
 export interface DetectedSensorStreams {
   gps: boolean;
