@@ -114,14 +114,25 @@ async function step<T>(name: string, work: () => Promise<T>): Promise<T> {
     console.log(`TM_ANDROID PASS ${name} (${((Date.now() - started) / 1000).toFixed(1)} s)`);
     return value;
   } catch (err) {
-    screenshot('failure');
     console.log(`TM_ANDROID FAIL ${name}: ${err instanceof Error ? err.message : String(err)}`);
+    screenshot('failure');
+    await diagnose();
     throw err;
   }
 }
 
 function screenshot(name: string): void {
   fs.writeFileSync(path.join(OUT, `${name}.png`), execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 1 << 26 }));
+}
+
+/** What the screen says, and crashes of the app. Error text of the conductor is never logged. */
+async function diagnose(): Promise<void> {
+  const page = await Page.open().catch(() => undefined);
+  const text = await page?.run<string>('document.body.innerText').catch(() => undefined);
+  page?.close();
+  console.log(`--- screen\n${text?.slice(0, 3000) ?? '(the page does not answer)'}`);
+  const tags = ['AndroidRuntime:E', 'libc:F', 'DEBUG:F', 'RustStdoutStderr:*', 'Tauri/Console:*', 'chromium:E', '*:S'];
+  console.log(`--- device log\n${adb('logcat', '-d', '-t', '200', ...tags)}`);
 }
 
 const launch = () => adb('shell', 'am', 'start', '-W', '-n', `${APP}/.MainActivity`);

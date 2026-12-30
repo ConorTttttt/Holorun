@@ -9256,6 +9256,7 @@ dependencies = [
  "holochain_keystore",
  "holochain_nonce",
  "holochain_types",
+ "lair_keystore",
  "serde",
  "serde_json",
  "sodoken",

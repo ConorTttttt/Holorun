@@ -7,13 +7,15 @@
 //!
 //! Errors carry a fixed code only: conductor error text can contain secrets.
 
+mod keystore;
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use holochain::conductor::{Conductor, ConductorHandle};
-use holochain_conductor_api::conductor::paths::DataRootPath;
-use holochain_conductor_api::conductor::{ConductorConfig, KeystoreConfig, NetworkConfig};
+use holochain_conductor_api::conductor::paths::{DataRootPath, KEYSTORE_DIRECTORY};
+use holochain_conductor_api::conductor::{ConductorConfig, NetworkConfig};
 use holochain_conductor_api::{CellInfo, IssueAppAuthenticationTokenPayload, ZomeCallParamsSigned};
 use holochain_types::app::{AppBundleSource, AppStatus, InstallAppPayload};
 use holochain_types::prelude::{CellId, ExternIO, Timestamp, ZomeCallParams};
@@ -130,12 +132,17 @@ impl Runtime {
         }
         let ui_origin = AllowedOrigins::from(origin.to_string());
         let has_servers = options.servers.is_some();
+        let keystore_dir = options.data_dir.join(KEYSTORE_DIRECTORY);
         let config = conductor_config(options.data_dir, options.servers)?;
         let passphrase = Arc::new(Mutex::new(sodoken::LockedArray::from(passphrase)));
+        let keystore = keystore::open(&keystore_dir, passphrase.clone())
+            .await
+            .map_err(|_| RuntimeError::ConductorStart)?;
 
         let conductor = Conductor::builder()
             .config(config)
             .passphrase(Some(passphrase))
+            .with_keystore(keystore)
             .no_print_setup()
             .build()
             .await
@@ -251,7 +258,6 @@ fn conductor_config(
         .then(|| serde_json::json!({ "irohTransport": { "relayAllowPlainText": true } }));
     Ok(ConductorConfig {
         data_root_path: Some(DataRootPath::from(data_dir)),
-        keystore: KeystoreConfig::LairServerInProc { lair_root: None },
         admin_interfaces: None,
         network: NetworkConfig {
             bootstrap_url: parse(&servers.bootstrap_url)?,
