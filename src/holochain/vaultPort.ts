@@ -6,6 +6,7 @@
 import type {
   ActionHashB64,
   ActivityEntry,
+  AthleteProfileEntry,
   HolochainRecord,
   PrivacyZone,
   PrivateActivityData,
@@ -24,6 +25,8 @@ export interface VaultPort {
   putTelemetry(hash: ActionHashB64, data: PrivateActivityData): Promise<void>;
   /** `locked` when the vault is encrypted and locked; `data` null when none stored. */
   getTelemetry(hash: ActionHashB64): Promise<{ data: PrivateActivityData | null; locked: boolean }>;
+  /** Identities that have a stored track; readable while locked. */
+  listTelemetryHashes(): Promise<string[]>;
   deleteTelemetry(hash: ActionHashB64): Promise<void>;
   /** Body stats left out of the published summary; kept on this device for their owner. */
   putBodyStats(hash: ActionHashB64, stats: BodyStats): Promise<void>;
@@ -43,7 +46,11 @@ export interface VaultPort {
   setIdentityRedirect(from: ActionHashB64, to: ActionHashB64): Promise<void>;
   resolveIdentity(hash: ActionHashB64): Promise<ActionHashB64>;
   summarise(own: Array<HolochainRecord<ActivityEntry>>): Promise<VaultSummary>;
-  exportBundle(own: Array<HolochainRecord<ActivityEntry>>, includeTelemetry: boolean): Promise<string>;
+  exportBundle(
+    own: Array<HolochainRecord<ActivityEntry>>,
+    includeTelemetry: boolean,
+    profile: HolochainRecord<AthleteProfileEntry> | null,
+  ): Promise<string>;
   close(): void;
 }
 
@@ -67,6 +74,7 @@ export async function openVaultPort(scope: VaultScopeInput): Promise<VaultPort> 
         throw err;
       }
     },
+    listTelemetryHashes: async () => vault.listTelemetryHashes(),
     deleteTelemetry: async (hash) => {
       await vault.deleteTelemetry(hash);
     },
@@ -110,7 +118,8 @@ export async function openVaultPort(scope: VaultScopeInput): Promise<VaultPort> 
     },
     resolveIdentity: async (hash) => (await vault.resolveIdentity(hash)) as ActionHashB64,
     summarise: async (own) => vault.summarise(own),
-    exportBundle: async (own, includeTelemetry) => vault.exportBundle(own, { includeTelemetry }),
+    exportBundle: async (own, includeTelemetry, profile) =>
+      vault.exportBundle(own, { includeTelemetry, profile }),
     close: () => {
       vault.close();
     },

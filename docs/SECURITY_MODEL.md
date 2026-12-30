@@ -195,8 +195,17 @@ In Network Mode a zone cannot be saved on the form's built-in example location.
   plaintext row another tab wrote meanwhile. Single-tab use is assumed.
 - `exportBundle` (schema `trailmesh.network-export.v1`) is user-authorised; includes
   summaries, optionally telemetry with training settings and (by default with telemetry) zones **in plaintext**
-  with a warning; never keys, passphrases, salts, verifiers or ciphertext; lists items it
+  with a warning, plus the user's own profile; never keys, passphrases, salts, verifiers or ciphertext; lists items it
   could not decrypt in `lockedItems`.
+- **Restore** (`backup.ts` reader, `restore.ts` engine): the file is untrusted input. Only known,
+  range-checked fields are copied; a damaged zone list rejects the whole file. Zones are saved
+  before activities. Every restored activity is a **private** record with `confirm_public: false`,
+  whatever it was before. Its route is the backup's already masked one, re-masked with current
+  zones, never one newly derived from the raw track (the zones that protected it may be missing).
+  Refused while the vault is locked, and stopped if the agent or DNA changes part-way.
+- Restore adds only what is missing. Activities are matched by action hash, else by start time,
+  elapsed time and distance, so it can be repeated after an interruption. The public profile is
+  restored only if the user ticks it. Local Demo and Network backups are not interchangeable.
 
 ## 8a. Muted and blocked athletes — `src/privacy/hiddenAthletes.ts`
 
@@ -262,6 +271,10 @@ Not enforced / not enforceable:
   secure erasure of the underlying disk).
 - Profiles cannot be deleted (only updated); comments only by their author.
 - Export: Network Mode `exportBundle` (§8); summaries come from the user's own chain.
+- Restore (§8) does not recover an identity. On a new agent key, activities become new private
+  records; kudos, comments, follows and clubs stay with the old key, and records it published
+  stay public and cannot be withdrawn by the new one. Each restored activity adds one action whose
+  metadata is public (§4), so peers can see how many records were added and when.
 
 ## 12. Security review findings (2026-12-11, read-only review of other agents' work)
 

@@ -16,6 +16,7 @@ export interface Locator {
   textContent(): Promise<string | null>;
   getAttribute(name: string): Promise<string | null>;
   isDisabled(): Promise<boolean>;
+  setInputFiles(path: string): Promise<void>;
 }
 
 export interface ConsoleMessage {
@@ -23,7 +24,12 @@ export interface ConsoleMessage {
   text(): string;
 }
 
+export interface Download {
+  saveAs(path: string): Promise<void>;
+}
+
 export interface Page {
+  waitForEvent(event: 'download', opts?: { timeout?: number }): Promise<Download>;
   goto(url: string): Promise<unknown>;
   reload(): Promise<unknown>;
   getByTestId(id: string): Locator;

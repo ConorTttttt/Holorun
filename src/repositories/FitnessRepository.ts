@@ -21,6 +21,8 @@ import type {
   TrainingSettings,
   VaultSummary,
 } from '../domain/types';
+import type { ParsedBackup } from '../privacy/backup';
+import type { RestoreOptions, RestorePreview, RestoreResult } from '../privacy/restore';
 
 /**
  * v0.3: explicit publication confirmation. In Network Mode, saving an activity with
@@ -34,6 +36,11 @@ export interface PublishOptions {
    * Omitted: hidden when an activity is first shared, unchanged if it already was shared.
    */
   shareBodyStats?: boolean;
+  /**
+   * Restore only: keep the entry's own (already masked) route instead of deriving a new one
+   * from `privateData`, whose privacy zones may be missing from the backup.
+   */
+  keepEntryRoute?: boolean;
 }
 
 /**
@@ -143,4 +150,8 @@ export interface FitnessRepository {
   // Metadata & Export helpers
   getActiveDemoHub(): Promise<DemoHubMetadata | null>;
   exportLocalActivitiesJson(): Promise<string>;
+  /** What `restoreBackup` would add. Writes nothing; throws while the vault is locked. */
+  previewRestore(backup: ParsedBackup): Promise<RestorePreview>;
+  /** Adds missing data only; every restored activity is private. Safe to run again. */
+  restoreBackup(backup: ParsedBackup, options?: RestoreOptions): Promise<RestoreResult>;
 }
