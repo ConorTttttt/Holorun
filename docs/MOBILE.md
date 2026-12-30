@@ -31,6 +31,7 @@ prerequisites in `docs/DEVELOPMENT_SETUP.md`.
 
 ```bash
 export ANDROID_HOME=/path/to/android-sdk NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358
+export PATH="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"   # macOS: darwin-x86_64
 rustup target add aarch64-linux-android x86_64-linux-android
 npm run holochain:build && npm run holochain:pack     # the hApp is built into the app
 npm run android:build -- --target aarch64             # an installable test APK for phones

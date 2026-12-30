@@ -15,6 +15,7 @@
     "holochain:pack": "bash scripts/pack.sh",
     "holochain:dev": "tsx scripts/dev.ts",
     "holochain:test": "bash scripts/test-holochain.sh",
+    "tauri": "tauri",
     "android:build": "tauri android build --debug --apk --ci",
     "android:test": "tsx tests/mobile/android-smoke.ts"
   },
