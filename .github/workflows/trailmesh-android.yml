@@ -133,12 +133,22 @@ jobs:
           if-no-files-found: error
       - name: Start the emulator
         run: |
+          # avdmanager and the emulator can disagree about the default folder.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n test -k "$EMULATOR_IMAGE" -d pixel_6
           nohup "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -no-snapshot \
             -gpu swiftshader_indirect -memory 4096 -partition-size 6000 > emulator.log 2>&1 &
-          timeout 300 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+          emulator=$!
+          booted() { [ "$(timeout 10 "$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed 2>/dev/null)" = 1 ]; }
+          for _ in $(seq 150); do
+            if booted; then exit 0; fi
+            kill -0 "$emulator" || break
+            sleep 2
+          done
+          df -h .; ls -l /dev/kvm; tail -50 emulator.log; exit 1
       - name: Use the app on the emulator
         env:
           TM_E2E_OUT: ${{ runner.temp }}/android-screens
