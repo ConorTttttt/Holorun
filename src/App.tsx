@@ -1,6 +1,8 @@
 import { ActivityFormModal } from './components/ActivityFormModal';
 import { AppShell } from './components/AppShell';
+import { BlockAthleteDialog } from './components/BlockAthleteDialog';
 import { ImportActivityModal } from './components/ImportActivityModal';
+import { SetupGuide } from './components/SetupGuide';
 import { ActivitiesPage } from './pages/ActivitiesPage';
 import { ActivityDetailPage } from './pages/ActivityDetailPage';
 import { ClubsPage } from './pages/ClubsPage';
@@ -10,6 +12,7 @@ import { HomePage } from './pages/HomePage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TrainingPage } from './pages/TrainingPage';
 import { AppProvider, useApp } from './repositories/AppContext';
+import { DeviceFolderProvider } from './repositories/DeviceFolderContext';
 
 function TrailMeshRouter() {
   const { page, bootstrapError } = useApp();
@@ -42,14 +45,28 @@ function TrailMeshRouter() {
   }
 }
 
+/** Dialogs opened from the shell; unreachable while the setup guide covers the app. */
+function ActivityDialogs() {
+  const { setupGuide } = useApp();
+  return (
+    <div inert={setupGuide !== 'closed'}>
+      <ActivityFormModal />
+      <ImportActivityModal />
+    </div>
+  );
+}
+
 export default function App() {
   return (
     <AppProvider>
-      <AppShell>
-        <TrailMeshRouter />
-      </AppShell>
-      <ActivityFormModal />
-      <ImportActivityModal />
+      <DeviceFolderProvider>
+        <AppShell>
+          <TrailMeshRouter />
+        </AppShell>
+        <ActivityDialogs />
+        <BlockAthleteDialog />
+        <SetupGuide />
+      </DeviceFolderProvider>
     </AppProvider>
   );
 }

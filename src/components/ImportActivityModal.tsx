@@ -14,13 +14,11 @@ import {
   X,
 } from 'lucide-react';
 import {
-  computeElevationSparkline,
   formatDistance,
   formatDuration,
   formatElevation,
   formatPaceOrSpeed,
   getActivityTypeLabel,
-  simplifyRouteToPublicPolyline,
 } from '../domain/analytics';
 import {
   generateSampleGpxContent,
@@ -28,7 +26,7 @@ import {
   parseGpxString,
   type ParsedImportActivity,
 } from '../domain/importers';
-import { maskRouteToSegments } from '../domain/privacyZones';
+import { buildImportedActivity, maskImportedRoute } from '../domain/importEntry';
 import {
   ALL_ACTIVITY_TYPES,
   ALL_VISIBILITIES,
@@ -42,6 +40,7 @@ import {
 import { VaultLockedError } from '../domain/vaultCrypto';
 import { useApp } from '../repositories/AppContext';
 import { PublishConfirmDialog } from './PublishConfirmDialog';
+import { pickBodyStats } from '../privacy/bodyStats';
 import { requiredVisibilityDialog } from './visibilityDialog';
 import { RestrictedSharingNotice } from './RestrictedSharingNotice';
 import { isTrailMeshNetworkError, userSafeMessage } from '../holochain/errors';
@@ -289,41 +288,10 @@ export function ImportActivityModal() {
     [privacyZones],
   );
 
-  const maskPreview = useMemo(() => {
-    if (!parsed || parsed.rawGpsTrack.length < 2) {
-      return {
-        publicRoutePoints: [] as Array<[number, number]>,
-        publicRouteSegments: [] as Array<Array<[number, number]>>,
-        maskedPointCount: 0,
-        privacyZoneApplied: false,
-        retainedPoints: [] as GPSPoint[],
-      };
-    }
-    if ((applyZones || isNetwork) && enabledZones.length > 0) {
-      const masked = maskRouteToSegments(parsed.rawGpsTrack, enabledZones, { maxTotalPoints: 96 });
-      // Legacy single polyline = longest segment only, so it never bridges a masked gap.
-      let longest: Array<[number, number]> = [];
-      for (const seg of masked.segments) {
-        if (seg.length > longest.length) longest = seg;
-      }
-      return {
-        publicRoutePoints: longest,
-        publicRouteSegments: masked.segments,
-        maskedPointCount: masked.maskedPointCount,
-        privacyZoneApplied: masked.privacyZoneApplied,
-        // Retained (unmasked) points only: derive public fields such as the sparkline from these.
-        retainedPoints: masked.retainedPoints,
-      };
-    }
-    const simplified = simplifyRouteToPublicPolyline(parsed.rawGpsTrack, 96, false);
-    return {
-      publicRoutePoints: simplified,
-      publicRouteSegments: simplified.length >= 2 ? [simplified] : [],
-      maskedPointCount: 0,
-      privacyZoneApplied: false,
-      retainedPoints: parsed.rawGpsTrack,
-    };
-  }, [parsed, applyZones, isNetwork, enabledZones]);
+  const maskPreview = useMemo(
+    () => maskImportedRoute(parsed, enabledZones, applyZones || isNetwork),
+    [parsed, applyZones, isNetwork, enabledZones],
+  );
 
   const handleSaveImport = async (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -338,54 +306,12 @@ export function ImportActivityModal() {
     setVaultIsLocked(false);
 
     try {
-      const isPrivate = visibility === 'private';
-      const publicRoutePoints =
-        parsed.rawGpsTrack.length >= 2 && maskPreview.publicRoutePoints.length >= 2
-          ? maskPreview.publicRoutePoints
-          : undefined;
-
-      // Security review L2: the public sparkline comes from retained (masked) points only.
-      const elevationProfile =
-        maskPreview.retainedPoints.length >= 2
-          ? computeElevationSparkline(maskPreview.retainedPoints, 24)
-          : undefined;
-      const publicRouteSegments =
-        publicRoutePoints && maskPreview.publicRouteSegments.length > 0
-          ? maskPreview.publicRouteSegments
-          : undefined;
-
-      const entry: ActivityEntry = {
-        title: title.trim(),
-        description: description.trim(),
-        activityType,
-        startedAt: parsed.startedAt,
-        distanceMetres: parsed.distanceMetres,
-        movingTimeSec: parsed.movingTimeSec,
-        elapsedTimeSec: parsed.elapsedTimeSec,
-        elevationGainMetres: parsed.elevationGainMetres,
-        avgSpeedMps: parsed.avgSpeedMps,
-        maxSpeedMps: parsed.maxSpeedMps,
-        avgHeartRateBpm: parsed.avgHeartRateBpm,
-        avgPowerWatts: parsed.avgPowerWatts,
-        avgCadenceRpm: parsed.avgCadenceRpm,
-        sourceDevice: parsed.sourceDevice,
-        visibility,
-        publicRoutePoints,
-        publicRouteSegments,
-        elevationProfile: elevationProfile && elevationProfile.length >= 2 ? elevationProfile : undefined,
-        syncState: isPrivate ? 'local_private' : 'published_dht',
-      };
-
-      const privateData: PrivateActivityData | undefined =
-        parsed.rawGpsTrack.length > 0
-          ? {
-              rawGpsTrack: parsed.rawGpsTrack,
-              originalFileName: parsed.originalFileName,
-              originalFileFormat: parsed.originalFileFormat,
-              privacyZoneApplied: maskPreview.maskedPointCount > 0,
-              maskedPointCount: maskPreview.maskedPointCount,
-            }
-          : undefined;
+      const { entry, privateData } = buildImportedActivity(
+        parsed,
+        maskPreview,
+        { title, description, activityType, visibility },
+        { includeSharedRoute: true },
+      );
 
       if (requiredVisibilityDialog(backendMode, null, visibility)) {
         setPendingSave({ entry, privateData });
@@ -412,9 +338,11 @@ export function ImportActivityModal() {
     entry: ActivityEntry,
     privateData: PrivateActivityData | undefined,
     confirmed: boolean,
+    shareBodyStats?: boolean,
   ) => {
     const created = await repository.createActivity(entry, privateData, {
       confirmPublic: confirmed && entry.visibility === 'public',
+      shareBodyStats,
     });
     if (isNetwork) {
       showToast(
@@ -431,12 +359,12 @@ export function ImportActivityModal() {
     openActivityDetail(created.meta.originalActionHash);
   };
 
-  const confirmPendingImport = async () => {
+  const confirmPendingImport = async (shareBodyStats: boolean) => {
     if (!pendingSave) return;
     setSaving(true);
     setSaveError(null);
     try {
-      await commitImport(pendingSave.entry, pendingSave.privateData, true);
+      await commitImport(pendingSave.entry, pendingSave.privateData, true, shareBodyStats);
     } catch (err) {
       handleSaveError(err);
     } finally {
@@ -470,7 +398,7 @@ export function ImportActivityModal() {
         entry={pendingSave?.entry ?? null}
         privateData={pendingSave?.privateData}
         busy={saving}
-        onConfirm={() => void confirmPendingImport()}
+        onConfirm={(shareBodyStats) => void confirmPendingImport(shareBodyStats)}
         onCancel={() => setPendingSave(null)}
       />
       <div className="w-full max-w-2xl rounded-2xl border border-[#CBD5E1] dark:border-[#25313D] bg-white dark:bg-[#141C24] shadow-2xl my-auto overflow-hidden">
@@ -484,7 +412,7 @@ export function ImportActivityModal() {
               Import Activity
             </h2>
             <p className="text-xs text-[#64748B] dark:text-[#94A3B8] mt-0.5">
-              100% client-side .GPX &amp; .FIT parsing — your raw telemetry never leaves this device.
+              100% client-side .GPX, .FIT &amp; .TCX parsing — your raw telemetry never leaves this device.
             </p>
           </div>
           <button
@@ -508,7 +436,7 @@ export function ImportActivityModal() {
                 : 'border-transparent text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F1F5F9]'
             }`}
           >
-            Import File (.GPX / .FIT)
+            Import File (.GPX / .FIT / .TCX)
           </button>
           <button
             type="button"
@@ -579,8 +507,8 @@ export function ImportActivityModal() {
                     <input
                       ref={fileInputRef}
                       type="file"
-                      accept=".gpx,.fit"
-                      aria-label="Choose GPX or FIT file"
+                      accept=".gpx,.fit,.tcx"
+                      aria-label="Choose GPX, FIT or TCX file"
                       data-testid="import-file-input"
                       onChange={(ev) => void handleFileSelected(ev.target.files?.[0])}
                       className="sr-only"
@@ -589,10 +517,10 @@ export function ImportActivityModal() {
                       <Upload className="h-6 w-6" aria-hidden="true" />
                     </div>
                     <h3 className="mt-3 text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-                      {parsing ? 'Parsing activity file locally...' : 'Drop a .GPX or .FIT file here'}
+                      {parsing ? 'Parsing activity file locally...' : 'Drop a .GPX, .FIT or .TCX file here'}
                     </h3>
                     <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8] max-w-md mx-auto">
-                      Supports Garmin <code className="font-mono">.FIT</code> binaries and GPX 1.1 files with Garmin TrackPointExtension heart rate, cadence, and power streams.
+                      Supports Garmin <code className="font-mono">.FIT</code> binaries, GPX 1.1 files with Garmin TrackPointExtension heart rate, cadence, and power streams, and Training Center <code className="font-mono">.TCX</code> files.
                     </p>
                     <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
                       <button
@@ -867,6 +795,13 @@ export function ImportActivityModal() {
                                 : ''}
                               )
                             </li>
+                            {pickBodyStats(parsed) && (
+                              <li>
+                                {isNetwork
+                                  ? '• Average HR, power & cadence: only if you choose to when publishing'
+                                  : '• Average HR, power & cadence stay hidden unless you share them later'}
+                              </li>
+                            )}
                             {parsed.sourceDevice && <li>• Device: {parsed.sourceDevice}</li>}
                           </>
                         )}

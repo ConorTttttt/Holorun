@@ -62,9 +62,12 @@ import { getEntrySyncStatus } from '../components/syncStatus';
 import { useRequestGuard } from '../components/useRequestGuard';
 import { DeletionRetentionNotice } from '../components/DeletionRetentionNotice';
 import { PublishConfirmDialog, type VisibilityDialogKind } from '../components/PublishConfirmDialog';
+import { sharesBodyStatsAlready } from '../privacy/bodyStats';
 import { requiredVisibilityDialog } from '../components/visibilityDialog';
 import { userSafeMessage } from '../holochain/errors';
+import { ActivityZonesPanel } from '../components/ActivityZonesPanel';
 import { ActivityRouteMap } from '../components/ActivityRouteMap';
+import { AthleteActionsMenu } from '../components/AthleteActionsMenu';
 import { AthleteAvatar } from '../components/AthleteAvatar';
 import { HolochainDisconnectedState } from '../components/HolochainDisconnectedState';
 import { RoutePolylineSvg } from '../components/RoutePolylineSvg';
@@ -108,13 +111,19 @@ export function ActivityDetailPage() {
     selectedActivityHash,
     currentAgent,
     theme,
+    onlineMaps,
+    setOnlineMaps,
     unit,
     dataVersion,
     navigate,
     openEditActivityModal,
     showToast,
     holochainRepository,
+    localRepository,
+    hiddenByAgent,
+    unhideAthlete,
   } = useApp();
+  const enableOnlineMaps = useCallback(() => setOnlineMaps(true), [setOnlineMaps]);
 
   const [record, setRecord] = useState<HolochainRecord<ActivityEntry> | null>(null);
   const [privateData, setPrivateData] = useState<PrivateActivityData | undefined>(undefined);
@@ -195,13 +204,11 @@ export function ActivityDetailPage() {
         return;
       }
 
-      const [detail, allProfiles, mineFeed, followingFeed, communityFeed, commentList, zoneCount] =
+      const [detail, allProfiles, kudosList, commentList, zoneCount] =
         await Promise.all([
           repository.getActivity(selectedActivityHash),
           repository.listProfiles(),
-          repository.getFeed('mine'),
-          repository.getFeed('following'),
-          repository.getFeed('community'),
+          localRepository.getKudos(selectedActivityHash),
           repository.listComments(selectedActivityHash),
           zonesPromise,
         ]);
@@ -225,17 +232,13 @@ export function ActivityDetailPage() {
       allProfiles.forEach((p) => pMap.set(p.meta.author, p));
       setProfilesByAgent(pMap);
 
-      const allFeedItems = [...mineFeed, ...followingFeed, ...communityFeed];
-      const matchingFeed = allFeedItems.find(
-        (f) => f.record.meta.originalActionHash === selectedActivityHash,
-      );
-      setKudos(matchingFeed?.kudos ?? []);
+      setKudos(kudosList);
     } catch (err) {
       if (isCurrent()) setError(userSafeMessage(err, 'Unable to load activity details.'));
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, [beginRequest, holochainRepository, isNetwork, isRepositoryReady, repository, selectedActivityHash]);
+  }, [beginRequest, holochainRepository, isNetwork, isRepositoryReady, localRepository, repository, selectedActivityHash]);
 
   useEffect(() => {
     setMapViewMode('private');
@@ -362,6 +365,7 @@ export function ActivityDetailPage() {
     patch: Partial<ActivityEntry>,
     successMessage: string,
     confirmed = false,
+    shareBodyStats?: boolean,
   ) => {
     if (!record) return;
     const nextVisibility = patch.visibility ?? record.entry.visibility;
@@ -373,6 +377,7 @@ export function ActivityDetailPage() {
     try {
       const updated = await repository.updateActivity(record.meta.originalActionHash, patch, {
         confirmPublic: nextVisibility === 'public' && confirmed,
+        shareBodyStats,
       });
       setRecord(updated);
       if (isNetwork && (nextVisibility === 'followers' || nextVisibility === 'club')) {
@@ -387,11 +392,15 @@ export function ActivityDetailPage() {
     }
   };
 
-  const confirmPendingUpdate = async () => {
+  const confirmPendingUpdate = async (shareBodyStats: boolean) => {
     if (!pendingUpdate) return;
     setUpdateBusy(true);
     try {
-      await applyUpdate(pendingUpdate.patch, pendingUpdate.successMessage, true);
+      const { patch, kind, successMessage } = pendingUpdate;
+      // The dialog has the final say, so describe what was actually chosen there.
+      const message =
+        'hideBiometrics' in patch ? biometricsMessage(!shareBodyStats) : successMessage;
+      await applyUpdate(patch, message, true, kind === 'publish' ? shareBodyStats : undefined);
     } finally {
       setUpdateBusy(false);
       setPendingUpdate(null);
@@ -409,15 +418,16 @@ export function ActivityDetailPage() {
     );
   };
 
+  const biometricsMessage = (hidden: boolean) =>
+    hidden ? 'Biometric metrics hidden from shared views.' : 'Biometric metrics visible in shared views.';
+
   const handleTogglePrivacyField = async (
     field: 'hideBiometrics' | 'hideMap',
     nextValue: boolean,
   ) => {
     const message =
       field === 'hideBiometrics'
-        ? nextValue
-          ? 'Biometric metrics hidden from shared views.'
-          : 'Biometric metrics visible in shared views.'
+        ? biometricsMessage(nextValue)
         : nextValue
           ? 'Route map hidden from shared views (totals only).'
           : 'Shared route map enabled for non-private views.';
@@ -529,6 +539,40 @@ export function ActivityDetailPage() {
   }
 
   const { entry, meta } = record;
+  const hiddenAuthor = hiddenByAgent.get(meta.author);
+  if (hiddenAuthor?.level === 'blocked') {
+    const blockedName = hiddenAuthor.displayName ?? 'this athlete';
+    return (
+      <div className="space-y-4">
+        <button
+          type="button"
+          onClick={() => navigate('home')}
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-[#475569] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] cursor-pointer"
+        >
+          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+          Back to Feed
+        </button>
+        <div
+          data-testid="blocked-activity"
+          className="rounded-2xl border border-[#E2E8F0] dark:border-[#25313D] bg-white dark:bg-[#141C24] p-8 text-center"
+        >
+          <h1 className="text-lg font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+            You blocked {blockedName}
+          </h1>
+          <p className="text-sm text-[#64748B] dark:text-[#94A3B8] mt-1">
+            Their activities are hidden on this device.
+          </p>
+          <button
+            type="button"
+            onClick={() => void unhideAthlete(meta.author, blockedName)}
+            className="mt-4 rounded-xl border border-[#CBD5E1] dark:border-[#25313D] px-4 py-2 text-sm font-medium text-[#0F172A] dark:text-[#F1F5F9] hover:border-[#FF6B35] cursor-pointer"
+          >
+            Unblock
+          </button>
+        </div>
+      </div>
+    );
+  }
   const authorProfile = profilesByAgent.get(meta.author) ?? null;
   const authorName = authorProfile?.entry.displayName ?? 'TrailMesh Athlete';
   const hasGivenKudos = Boolean(currentAgent && kudos.some((k) => k.author === currentAgent));
@@ -549,6 +593,8 @@ export function ActivityDetailPage() {
   const isActuallyMasked =
     activePrivacyZoneCount > 0 && Boolean(privateData?.privacyZoneApplied) && hiddenPointsCount > 0;
 
+  // Before an activity is shared there is nothing to hide: it is hidden by default on publishing.
+  const isShared = isNetwork ? entry.visibility === 'public' : entry.visibility !== 'private';
   const canDisplayBiometrics = isOwner || !entry.hideBiometrics;
   const showOverviewMapHiddenNotice =
     (isOwner && mapViewMode === 'public' && Boolean(entry.hideMap)) ||
@@ -568,7 +614,10 @@ export function ActivityDetailPage() {
         kind={pendingUpdate?.kind ?? 'publish'}
         entry={pendingUpdate ? { ...entry, ...pendingUpdate.patch } : null}
         busy={updateBusy}
-        onConfirm={() => void confirmPendingUpdate()}
+        initialShareBodyStats={
+          pendingUpdate !== null && sharesBodyStatsAlready(entry, { ...entry, ...pendingUpdate.patch })
+        }
+        onConfirm={(shareBodyStats) => void confirmPendingUpdate(shareBodyStats)}
         onCancel={() => setPendingUpdate(null)}
       />
       {/* Top Breadcrumb & Owner Controls */}
@@ -668,6 +717,13 @@ export function ActivityDetailPage() {
                     <span>Demo Data</span>
                   </>
                 )}
+                {hiddenAuthor && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>Muted</span>
+                  </>
+                )}
+                <AthleteActionsMenu agent={meta.author} name={authorName} />
               </div>
               <h1 className="mt-1.5 text-xl sm:text-3xl font-bold tracking-tight text-[#0F172A] dark:text-[#F1F5F9] break-words">
                 {entry.title}
@@ -897,6 +953,8 @@ export function ActivityDetailPage() {
                 coordinates={overviewMapCoordinates}
                 segments={overviewMapSegments}
                 theme={theme}
+                onlineMaps={onlineMaps}
+                onEnableOnlineMaps={enableOnlineMaps}
                 viewLabel={
                   canToggleMapPrivacy
                     ? mapViewMode === 'public'
@@ -1028,6 +1086,7 @@ export function ActivityDetailPage() {
                                 Delete
                               </button>
                             )}
+                            <AthleteActionsMenu agent={comment.meta.author} name={name} />
                           </span>
                         </div>
                         <p className="mt-1 text-sm text-[#334155] dark:text-[#CBD5E1] leading-relaxed">
@@ -1102,7 +1161,7 @@ export function ActivityDetailPage() {
               <p className="text-sm text-[#64748B] dark:text-[#94A3B8] mt-1 max-w-md mx-auto">
                 {privateDataLocked
                   ? 'Unlock your Personal Data Vault to analyse elevation, pace, and sensor streams.'
-                  : 'Charts require a recorded GPS track (.GPX or .FIT import). Manual metric-only entries display headline totals only.'}
+                  : 'Charts require a recorded GPS track (.GPX, .FIT or .TCX import). Manual metric-only entries display headline totals only.'}
               </p>
             </section>
           ) : (
@@ -1111,6 +1170,8 @@ export function ActivityDetailPage() {
                 coordinates={analysisMapCoordinates}
                 segments={analysisMapSegments}
                 theme={theme}
+                onlineMaps={onlineMaps}
+                onEnableOnlineMaps={enableOnlineMaps}
                 highlightedCoord={highlightedCoord}
                 heightClass="h-[220px] sm:h-[260px]"
                 viewLabel="Synced with charts"
@@ -1453,6 +1514,8 @@ export function ActivityDetailPage() {
                   )}
                 </div>
               </section>
+
+              {isOwner && <ActivityZonesPanel entry={record.entry} points={rawPoints} />}
             </>
           )}
         </div>
@@ -1612,13 +1675,18 @@ export function ActivityDetailPage() {
                       Hide biometric data
                     </div>
                     <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] mt-1 leading-relaxed">
-                      Omit heart rate, power, and cadence from shared views while keeping them in your private vault.
+                      {isShared
+                        ? 'Omit heart rate, power, and cadence from shared views while keeping them in your private vault.'
+                        : isNetwork
+                          ? 'Hidden by default when you publish. You can choose to share them in the publish step.'
+                          : 'Hidden by default when you share this activity. You can change it here afterwards.'}
                     </p>
                   </div>
                   <input
                     type="checkbox"
                     data-testid="toggle-hide-biometrics"
-                    checked={Boolean(entry.hideBiometrics)}
+                    checked={!isShared || Boolean(entry.hideBiometrics)}
+                    disabled={!isShared}
                     onChange={(ev) =>
                       void handleTogglePrivacyField('hideBiometrics', ev.target.checked)
                     }

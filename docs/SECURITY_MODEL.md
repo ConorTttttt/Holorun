@@ -18,7 +18,7 @@ from whom, by which mechanism, and what is **not** protected.
 | Network observer | Sees traffic between peers/bootstrap/relay (IP addresses, timing, volume). Peer traffic is encrypted end-to-end by the kitsune2/iroh QUIC transport; the dev relay hop itself is plaintext HTTP on loopback (`relayAllowPlainText`, `scripts/lib/dev-runtime.ts:285-288`). | Partially — content is encrypted in transit; metadata (who talks to whom, when) is not hidden. |
 | Local attacker with disk access | Reads the browser profile (IndexedDB) and conductor data directory (source chain DB, Lair keystore) while the app is not running. | Partially — vault encryption protects telemetry and zones if enabled; source chain and keystore protection depend on the conductor/OS. |
 | Malicious web content in the same browser | Other origins: cannot read TrailMesh IndexedDB or call the session broker (Host/Origin/custom-header checks). Script injected **into the TrailMesh origin** (XSS, malicious dependency): full access. | Cross-origin: yes. Same-origin script: **no protection** (see §12 finding M3). |
-| Third-party services contacted by the UI | Map tile server (OpenFreeMap), Google Fonts, avatar image hosts chosen by other users. Learn IP, timing and viewed map areas. | Documented residual risk (§12 M1, M2, M4). |
+| Third-party services contacted by the UI | Map tile server (OpenFreeMap, only after the user turns online maps on), avatar image hosts chosen by other users. Learn IP, timing and viewed map areas. | Documented residual risk (§12 M1, M4). |
 | Compromised developer machine / same OS user | Can talk to loopback admin ports. | Out of scope (dev trust assumption, `scripts/vite-plugin-trailmesh-session.ts:30-45`). |
 
 ## 2. Data classification
@@ -30,12 +30,15 @@ from whom, by which mechanism, and what is **not** protected.
 | Followers-only | As private summary (`visibility: followers`) | Same as private. Never published | **Fails closed** (`restricted_unavailable`, §9) |
 | Club-only | As private summary (`visibility: club`, `club_hash`) | Same as private. Never published | **Fails closed** (§9) |
 | Raw GPS tracks | Device-local Personal Data Vault (IndexedDB `trailmesh_net_vault_v1::…`) | None | Never in entries/links/signals/logs (`assertSafeOutgoingPayload`); optional AES-GCM at rest |
-| Heart-rate samples | Vault (inside `rawGpsTrack` points) | None (only the optional aggregate `avg_heart_rate_bpm` is in summaries) | As raw GPS; `hideBiometrics` removes the aggregate too |
+| Heart-rate samples | Vault (inside `rawGpsTrack` points) | None (only the optional aggregate `avg_heart_rate_bpm` is in summaries) | As raw GPS; the aggregate is removed from public summaries by default (§6) |
+| Averages hidden from a public summary (HR, power, cadence) | Vault (`bodyStats` store); encrypted at rest when vault encryption is enabled | None | Shown to their owner on this device only; clearing the browser's site data erases them |
 | Power samples | Vault | None (optional aggregate only) | As above |
 | Cadence samples | Vault | None (optional aggregate only) | As above |
+| Training settings (max/resting heart rate, threshold power) | Vault (`meta` row); encrypted at rest when vault encryption is enabled | None | Not in any entry or profile; outgoing guard rejects the keys. Zones and training load are computed in memory and never stored |
 | Original imported files | Not stored; only `originalFileName`/`originalFileFormat` in the vault | None | Parsed in memory; file names never leave the vault |
 | Privacy-zone coordinates | Vault (`zones` store); encrypted at rest when vault encryption is enabled | None. Indirectly, the *shape* of masked gaps in public routes (§6) | Masking before publication; outgoing guard rejects `trueLat`/`maskedCenter*`/`privacyZones` keys |
 | Private profile preferences | Author source chain (`ProfilePreferences`, private entry) | Content not published; action metadata public | Private entry type |
+| Muted and blocked athletes | Device-local IndexedDB `trailmesh_hidden_athletes_v1::…`, unencrypted | None (the unfollow that goes with a block is public) | Never passed to a zome call (§8a) |
 | Encryption keys | Browser memory only (non-extractable `CryptoKey`) | None | Never persisted; dropped on `lock()`/`close()`/reload |
 | Vault credentials (passphrase, salt, verifier) | Passphrase: nowhere (typed by user). Salt + verifier + iteration count: vault `meta` row | None | Outgoing guard rejects `passphrase`/`salt*`/`verifier*`/`cipherB64`; export never includes them |
 | Agent signing keys (Ed25519) | Conductor's Lair keystore | Public key public; private key never leaves Lair | Lair; dev keystore passphrase is random per run and passed on stdin only |
@@ -125,10 +128,22 @@ can be hidden in v1; users are told that "private" means *content* privacy.
    masks routes on any later update/republication. While the vault is locked zones are
    unreadable and the repository refuses to send a route (`VAULT_LOCKED`, fail closed).
 7. `hideMap` removes route and elevation profile; `hideBiometrics` removes HR/power/cadence
-   aggregates (removed, not hidden; the zome also rejects inconsistent flags,
+   aggregates (removed, not hidden from view; the zome also rejects inconsistent flags,
    `activity.rs:341-351, 400-408`).
+   **`hideBiometrics` is on by default for public activities:** averages are published only when
+   the athlete ticks "Share average heart rate, power and cadence" in the publish step
+   (`shareBodyStats`, `src/privacy/bodyStats.ts`). Activities that were already public keep
+   their setting; copies peers already hold cannot be recalled.
 8. The same sanitiser is used for private summaries, so limits and masking also apply to
    content stored privately (defence in depth if a record later becomes public).
+
+### First-time setup guide (Network Mode)
+`src/components/SetupGuide.tsx` explains what is public, offers privacy zones and states that
+publishing cannot be undone. It covers the UI until each identity finishes it on this device
+(`src/domain/setupGuide.ts`, `localStorage`), so the profile, activities, comments, kudos, follows
+and clubs cannot be shared through the UI before it has been seen. Adding a zone is optional; skipping
+it shows a warning. This is guidance, not access control: a modified client can bypass it.
+In Network Mode a zone cannot be saved on the form's built-in example location.
 
 ### Residual risks (not mitigated in v1)
 - **Already-published routes** stay on peers; adding a zone does not recall them (§11).
@@ -167,9 +182,9 @@ can be hidden in v1; users are told that "private" means *content* privacy.
   Mode (`trailmesh_local_v1`). Identity isolation is not access control against same-origin
   script.
 - Stores: `meta` (scope digest, encryption config: salt/verifier/iterations — no secrets),
-  `telemetry` (keyed by original action hash), `zones`, `redirects` (identity changes).
-- When encryption is enabled, telemetry **and privacy zones** are encrypted. While locked:
-  `getTelemetry` → `{ locked: true }`; `putTelemetry`, `listPrivacyZones`, `savePrivacyZone`
+  `telemetry` and `bodyStats` (keyed by original action hash), `zones`, `redirects` (identity changes).
+- When encryption is enabled, telemetry, body stats, privacy zones **and training settings** are encrypted. While locked:
+  `getTelemetry`/`getBodyStats` → `{ locked: true }`; `putTelemetry`, `putBodyStats`, `listPrivacyZones`, `savePrivacyZone`
   → `VaultLockedError` (zone listing throws even if there are no zones, so callers can never
   mistake "locked" for "no zones" and publish unmasked).
 - Plaintext metadata kept for the summary while locked: action hashes, `privacyZoneApplied`,
@@ -179,9 +194,34 @@ can be hidden in v1; users are told that "private" means *content* privacy.
   crypto runs outside the IDB transaction, then one transaction commits; a sweep encrypts any
   plaintext row another tab wrote meanwhile. Single-tab use is assumed.
 - `exportBundle` (schema `trailmesh.network-export.v1`) is user-authorised; includes
-  summaries, optionally telemetry and (by default with telemetry) zones **in plaintext**
-  with a warning; never keys, passphrases, salts, verifiers or ciphertext; lists items it
+  summaries, optionally telemetry with training settings and (by default with telemetry) zones **in plaintext**
+  with a warning, plus the user's own profile; never keys, passphrases, salts, verifiers or ciphertext; lists items it
   could not decrypt in `lockedItems`.
+- **Restore** (`backup.ts` reader, `restore.ts` engine): the file is untrusted input. Only known,
+  range-checked fields are copied; a damaged zone list rejects the whole file. Zones are saved
+  before activities. Every restored activity is a **private** record with `confirm_public: false`,
+  whatever it was before. Its route is the backup's already masked one, re-masked with current
+  zones, never one newly derived from the raw track (the zones that protected it may be missing).
+  Refused while the vault is locked, and stopped if the agent or DNA changes part-way.
+- Restore adds only what is missing. Activities are matched by action hash, else by start time,
+  elapsed time and distance, so it can be repeated after an interruption. The public profile is
+  restored only if the user ticks it. Local Demo and Network backups are not interchangeable.
+
+## 8a. Muted and blocked athletes — `src/privacy/hiddenAthletes.ts`
+
+- One IndexedDB database per identity, `trailmesh_hidden_athletes_v1::<digest of dna|agent>`
+  (Local Demo Mode has its own). Rows: agent key, `muted`/`blocked`, name when hidden, time.
+- Device-local: no zome call is made and the list is never published. It is **not encrypted**,
+  even when vault encryption is on, so that hiding keeps working while the vault is locked.
+- Muted: activities are left out of the feeds and Explore. Blocked: comments, kudos, profile and
+  clubs the user has not joined are left out too. Both repositories filter before the UI.
+- If the list cannot be read, feeds report an error rather than show hidden athletes.
+- Blocking also unfollows. That deletes a follow link, which **is** visible on the network.
+- This is **not access control**. A blocked peer can still read public activities and comment on
+  them, and everyone else still sees those comments. A new agent key is a new athlete.
+- `get_social_summaries` returns only a comment total, so a feed card in Network Mode can count
+  blocked comments until its comments are opened.
+- Not part of `exportBundle` or the Local Demo export.
 
 ## 9. Restricted sharing (followers / club) — fails closed
 
@@ -231,6 +271,10 @@ Not enforced / not enforceable:
   secure erasure of the underlying disk).
 - Profiles cannot be deleted (only updated); comments only by their author.
 - Export: Network Mode `exportBundle` (§8); summaries come from the user's own chain.
+- Restore (§8) does not recover an identity. On a new agent key, activities become new private
+  records; kudos, comments, follows and clubs stay with the old key, and records it published
+  stay public and cannot be withdrawn by the new one. Each restored activity adds one action whose
+  metadata is public (§4), so peers can see how many records were added and when.
 
 ## 12. Security review findings (2026-12-11, read-only review of other agents' work)
 
@@ -270,8 +314,8 @@ files as they existed on 2026-12-11 and should be re-checked after their final c
 ### Resolution status (lead, after integration and QA)
 | ID | Status | Evidence |
 |---|---|---|
-| M1 | **Open** | Remote tiles remain; zone-picker notice only. Roadmap: self-hosted or opt-in tiles. |
-| M2 | **Open** | Google Fonts still loaded; CSP restricts fonts to that origin. Roadmap: self-host. |
+| M1 | **Fixed (opt-in)** | Online maps are off by default (`src/components/basemap.ts`, the only module that names the tile server). Routes and the zone picker use a built-in background with no URLs until the user confirms a notice naming OpenFreeMap, their IP address and viewed areas; Settings turns it off again. Browser e2e: 0 tile requests before opt-in and after opt-out. Residual: users who opt in still reveal viewed areas, and the CSP must keep allowing the tile origin. Roadmap: downloadable regional maps. |
+| M2 | **Fixed** | Inter and JetBrains Mono are bundled from `@fontsource-variable/*`; the Google Fonts links are gone and the CSP allows fonts and stylesheets only from the app itself. |
 | M3 | **Fixed for production builds** | `vite.config.ts` `productionCsp()` injects a CSP meta at build time: `script-src 'self' 'wasm-unsafe-eval'` (WASM only, for libsodium in `@holochain/client`; no JS eval), `connect-src 'self' ws://127.0.0.1:* ws://localhost:* https://tiles.openfreemap.org`, `object-src 'none'`, `base-uri 'none'`. Verified: production build served by `vite preview`, headless Chromium visited Home, Activities, Explore, Clubs, Training, Data Vault and an activity detail map: 0 CSP violations, 0 page errors. Not applied to the Vite dev server (inline HMR scripts). |
 | M4 | Fixed by Agent 5 | `AthleteAvatar.tsx`: in Network Mode (or outside the provider) remote avatar URLs are never loaded; initials are shown. Local Demo loads only `https:` URLs. |
 | L1, L2, L4, L5, L6 | Fixed by Agent 5 | Frontend integration commit. |

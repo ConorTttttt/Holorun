@@ -2,9 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as maplibregl from 'maplibre-gl';
 import { Crosshair, Maximize2, Minimize2 } from 'lucide-react';
 import type { ThemeMode } from '../repositories/AppContext';
-
-const DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
-const LIGHT_STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
+import { basemapStyle, buildOfflineStyle } from './basemap';
+import './maplibreWorker';
+import { OnlineMapsOptIn } from './OnlineMapsOptIn';
 
 export interface ActivityRouteMapProps {
   /** Ordered [lng, lat] coordinates for the route line */
@@ -16,6 +16,9 @@ export interface ActivityRouteMapProps {
    */
   segments?: Array<Array<[number, number]>>;
   theme: ThemeMode;
+  /** User opted in to online map images; false draws the route on the built-in background. */
+  onlineMaps: boolean;
+  onEnableOnlineMaps: () => void;
   highlightedCoord?: [number, number] | null;
   viewLabel?: string;
   heightClass?: string;
@@ -44,22 +47,6 @@ function resolveRouteLines(
 
 function buildLinesSignature(lines: RouteLines): string {
   return `${lines.length}|${lines.map((line) => buildCoordsSignature(line)).join('|')}`;
-}
-
-function buildFallbackStyle(theme: ThemeMode): maplibregl.StyleSpecification {
-  return {
-    version: 8,
-    sources: {},
-    layers: [
-      {
-        id: 'fallback-background',
-        type: 'background',
-        paint: {
-          'background-color': theme === 'dark' ? '#0E151C' : '#EFF4F8',
-        },
-      },
-    ],
-  };
 }
 
 function computeBounds(
@@ -142,6 +129,8 @@ function ActivityRouteMapInner({
   coordinates: rawCoordinates,
   segments,
   theme,
+  onlineMaps,
+  onEnableOnlineMaps,
   highlightedCoord,
   viewLabel,
   heightClass = 'h-[320px] sm:h-[400px]',
@@ -357,21 +346,22 @@ function ActivityRouteMapInner({
     }
   }, []);
 
-  // Initialise MapLibre instance once while a valid route is present
+  // Initialise MapLibre once while a valid route is present. Changing the online-maps choice
+  // recreates it, so opting out also cancels in-flight tile requests.
   useEffect(() => {
     const container = containerRef.current;
     if (!container || !hasValidRoute) return;
 
     setMapError(null);
     setTilesFallbackActive(false);
-    usingFallbackRef.current = false;
+    usingFallbackRef.current = !onlineMaps;
 
     const initialCoords = coordsRef.current;
     let map: maplibregl.Map;
     try {
       map = new maplibregl.Map({
         container,
-        style: theme === 'dark' ? DARK_STYLE_URL : LIGHT_STYLE_URL,
+        style: basemapStyle(theme, onlineMaps),
         center: initialCoords[0],
         zoom: 12,
         attributionControl: { compact: true },
@@ -402,7 +392,7 @@ function ActivityRouteMapInner({
       if (styleLoaded || usingFallbackRef.current) return;
       usingFallbackRef.current = true;
       setTilesFallbackActive(true);
-      map.setStyle(buildFallbackStyle(styleAppliedRef.current));
+      map.setStyle(buildOfflineStyle(styleAppliedRef.current));
     };
 
     map.on('style.load', handleStyleReady);
@@ -424,7 +414,7 @@ function ActivityRouteMapInner({
       map.remove();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasValidRoute]);
+  }, [hasValidRoute, onlineMaps]);
 
   // Smoothly update route coordinates ONLY when coordinate values genuinely change
   useEffect(() => {
@@ -445,11 +435,7 @@ function ActivityRouteMapInner({
     const map = mapRef.current;
     if (!map || styleAppliedRef.current === theme) return;
     styleAppliedRef.current = theme;
-    if (usingFallbackRef.current) {
-      map.setStyle(buildFallbackStyle(theme));
-    } else {
-      map.setStyle(theme === 'dark' ? DARK_STYLE_URL : LIGHT_STYLE_URL);
-    }
+    map.setStyle(basemapStyle(theme, !usingFallbackRef.current));
   }, [theme]);
 
   // Live-update chart hover/touch highlight marker without recreating the map
@@ -569,7 +555,7 @@ function ActivityRouteMapInner({
       )}
 
       {/* Top-Left Map Controls: Fit Route & Full-Screen */}
-      <div className="absolute top-3 left-3 z-10 flex items-center gap-1.5">
+      <div className="absolute top-3 left-3 right-14 z-10 flex flex-wrap items-start gap-1.5 pointer-events-none [&>*]:pointer-events-auto">
         <button
           type="button"
           onClick={() => fitRouteBounds(350)}
@@ -600,6 +586,8 @@ function ActivityRouteMapInner({
             </>
           )}
         </button>
+
+        {!onlineMaps && <OnlineMapsOptIn onEnable={onEnableOnlineMaps} />}
       </div>
 
       {/* Subtle Map Legend */}
@@ -630,6 +618,8 @@ function ActivityRouteMapInner({
 
 export const ActivityRouteMap = React.memo(ActivityRouteMapInner, (prev, next) => {
   if (prev.theme !== next.theme) return false;
+  if (prev.onlineMaps !== next.onlineMaps) return false;
+  if (prev.onEnableOnlineMaps !== next.onEnableOnlineMaps) return false;
   if (prev.viewLabel !== next.viewLabel) return false;
   if (prev.heightClass !== next.heightClass) return false;
   if (

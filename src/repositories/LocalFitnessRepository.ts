@@ -7,12 +7,16 @@ import {
 } from '../data/seed';
 import {
   createVaultEncryptionConfig,
+  decryptJson,
   decryptPrivateActivityData,
+  encryptJson,
   encryptPrivateActivityData,
   isEncryptedPayload,
   unlockVaultKey,
   VaultLockedError,
 } from '../domain/vaultCrypto';
+import { validateTrainingSettings } from '../domain/training';
+import { resolveHideBiometrics } from '../privacy/bodyStats';
 import type {
   ActionHashB64,
   ActivityEntry,
@@ -27,6 +31,8 @@ import type {
   FeedItem,
   FollowLink,
   GetStrategy,
+  HiddenAthlete,
+  HideLevel,
   HolochainRecord,
   KudosLink,
   NetworkStatus,
@@ -35,11 +41,22 @@ import type {
   PrivateTelemetryStatus,
   RepositoryEvent,
   RepositoryEventType,
+  TrainingSettings,
   VaultEncryptionConfig,
   VaultSummary,
 } from '../domain/types';
 import type { FitnessRepository, PublishOptions } from './FitnessRepository';
 import { LocalRepositoryError } from '../holochain/errors';
+import { HiddenAthletesStore, HiddenLookup } from '../privacy/hiddenAthletes';
+import { LOCAL_EXPORT_SCHEMA, type ParsedBackup } from '../privacy/backup';
+import {
+  previewRestore,
+  runRestore,
+  type RestoreOptions,
+  type RestorePreview,
+  type RestoreResult,
+  type RestoreTarget,
+} from '../privacy/restore';
 
 interface StoredMetaState {
   id: 'app_meta';
@@ -49,6 +66,8 @@ interface StoredMetaState {
   demoRecordHashes: string[];
   seededAt: number;
   vaultEncryption?: VaultEncryptionConfig;
+  /** Encrypted whenever `vaultEncryption` is enabled. */
+  trainingSettings?: TrainingSettings | EncryptedPayload;
 }
 
 interface StoredPrivateRecord {
@@ -107,6 +126,7 @@ interface TrailMeshDB extends DBSchema {
 
 const DB_NAME = 'trailmesh_local_v1';
 const DB_VERSION = 2;
+const TRAINING_SETTINGS_AAD = 'trailmesh.local-vault.v1|training';
 const DEFAULT_CONDUCTOR_URL = 'ws://localhost:8888';
 
 export class LocalFitnessRepository implements FitnessRepository {
@@ -116,6 +136,9 @@ export class LocalFitnessRepository implements FitnessRepository {
   /** In-memory only AES-GCM CryptoKey — never persisted to IndexedDB or localStorage */
   private vaultKey: CryptoKey | null = null;
   private updateQueue: Promise<unknown> = Promise.resolve();
+  private hiddenStore: Promise<HiddenAthletesStore> | null = null;
+  /** Data events are held back during a restore and sent once at the end. */
+  private restoring = false;
 
   private getDb(): Promise<IDBPDatabase<TrailMeshDB>> {
     if (!this.dbPromise) {
@@ -253,6 +276,7 @@ export class LocalFitnessRepository implements FitnessRepository {
   }
 
   private emit(type: RepositoryEventType): void {
+    if (this.restoring) return;
     const event: RepositoryEvent = { type, timestamp: Date.now() };
     this.listeners.forEach((listener) => {
       try {
@@ -320,7 +344,7 @@ export class LocalFitnessRepository implements FitnessRepository {
   async createActivity(
     entry: ActivityEntry,
     privateData?: PrivateActivityData,
-    _options?: PublishOptions,
+    options?: PublishOptions,
   ): Promise<HolochainRecord<ActivityEntry>> {
     const db = await this.ensureSeeded();
     const meta = await db.get('meta', 'app_meta');
@@ -342,6 +366,12 @@ export class LocalFitnessRepository implements FitnessRepository {
       },
       entry: {
         ...entry,
+        hideBiometrics: resolveHideBiometrics({
+          wasShared: false,
+          willBeShared: entry.visibility !== 'private',
+          current: entry.hideBiometrics,
+          shareBodyStats: options?.shareBodyStats,
+        }),
         syncState: entry.visibility === 'private' ? 'local_private' : 'published_dht',
       },
     };
@@ -452,7 +482,7 @@ export class LocalFitnessRepository implements FitnessRepository {
   async updateActivity(
     originalActionHash: ActionHashB64,
     patch: Partial<ActivityEntry>,
-    _options?: PublishOptions,
+    options?: PublishOptions,
   ): Promise<HolochainRecord<ActivityEntry>> {
     const run = async (): Promise<HolochainRecord<ActivityEntry>> => {
       const db = await this.ensureSeeded();
@@ -477,6 +507,12 @@ export class LocalFitnessRepository implements FitnessRepository {
         entry: {
           ...existing.entry,
           ...patch,
+          hideBiometrics: resolveHideBiometrics({
+            wasShared: existing.entry.visibility !== 'private',
+            willBeShared: nextVisibility !== 'private',
+            current: 'hideBiometrics' in patch ? patch.hideBiometrics : existing.entry.hideBiometrics,
+            shareBodyStats: options?.shareBodyStats,
+          }),
           syncState: nextVisibility === 'private' ? 'local_private' : 'published_dht',
         },
       };
@@ -542,13 +578,14 @@ export class LocalFitnessRepository implements FitnessRepository {
     const db = await this.ensureSeeded();
     const currentAgent = await this.getCurrentAgent();
 
-    const [activities, profiles, allKudos, allComments, followingList, meta] = await Promise.all([
+    const [activities, profiles, allKudos, allComments, followingList, meta, hidden] = await Promise.all([
       db.getAll('activities'),
       db.getAll('profiles'),
       db.getAll('kudos'),
       db.getAll('comments'),
       this.listFollowing(currentAgent),
       db.get('meta', 'app_meta'),
+      this.hiddenLookup(),
     ]);
 
     const demoSet = new Set(meta?.demoRecordHashes ?? []);
@@ -558,6 +595,7 @@ export class LocalFitnessRepository implements FitnessRepository {
 
     const kudosByActivity = new Map<string, KudosLink[]>();
     allKudos.forEach((k) => {
+      if (hidden.isBlocked(k.author)) return;
       const list = kudosByActivity.get(k.activityHash) ?? [];
       list.push(k);
       kudosByActivity.set(k.activityHash, list);
@@ -565,6 +603,7 @@ export class LocalFitnessRepository implements FitnessRepository {
 
     const commentCountByActivity = new Map<string, number>();
     allComments.forEach((c) => {
+      if (hidden.isBlocked(c.meta.author)) return;
       const hash = c.entry.activityHash;
       commentCountByActivity.set(hash, (commentCountByActivity.get(hash) ?? 0) + 1);
     });
@@ -575,6 +614,7 @@ export class LocalFitnessRepository implements FitnessRepository {
       if (scope === 'mine') {
         return isMine;
       }
+      if (hidden.isHiddenFromFeeds(record.meta.author)) return false;
       // Private activities NEVER appear in Following, Community, Explore, or Club feeds
       if (vis === 'private') {
         return false;
@@ -617,16 +657,27 @@ export class LocalFitnessRepository implements FitnessRepository {
       await db.put('kudos', link);
     }
 
-    const updated = await db.getAllFromIndex('kudos', 'by-activity', activityHash);
+    const updated = await this.getKudos(activityHash);
     this.emit('social_changed');
     return updated;
+  }
+
+  /** Not in FitnessRepository: kudos for one activity, without blocked athletes. */
+  async getKudos(activityHash: ActionHashB64): Promise<KudosLink[]> {
+    const db = await this.ensureSeeded();
+    const [rows, hidden] = await Promise.all([
+      db.getAllFromIndex('kudos', 'by-activity', activityHash),
+      this.hiddenLookup(),
+    ]);
+    return rows.filter((k) => !hidden.isBlocked(k.author));
   }
 
   async listComments(activityHash: ActionHashB64): Promise<CommentRecord[]> {
     const db = await this.ensureSeeded();
     const rows = await db.getAllFromIndex('comments', 'by-activity', activityHash);
     rows.sort((a, b) => a.meta.createdAt - b.meta.createdAt);
-    return rows;
+    const hidden = await this.hiddenLookup();
+    return rows.filter((c) => !hidden.isBlocked(c.meta.author));
   }
 
   async addComment(activityHash: ActionHashB64, body: string): Promise<CommentRecord> {
@@ -691,12 +742,14 @@ export class LocalFitnessRepository implements FitnessRepository {
 
   async listProfiles(): Promise<Array<HolochainRecord<AthleteProfileEntry>>> {
     const db = await this.ensureSeeded();
-    return db.getAll('profiles');
+    const [profiles, hidden] = await Promise.all([db.getAll('profiles'), this.hiddenLookup()]);
+    return profiles.filter((p) => !hidden.isBlocked(p.meta.author));
   }
 
   async listClubs(): Promise<Array<HolochainRecord<ClubEntry>>> {
     const db = await this.ensureSeeded();
-    return db.getAll('clubs');
+    const [clubs, hidden] = await Promise.all([db.getAll('clubs'), this.hiddenLookup()]);
+    return clubs.filter((c) => c.entry.isMember || !hidden.isBlocked(c.meta.author));
   }
 
   // ---- v0.3 extensions (Local Demo semantics: single-device, no version history) ----
@@ -788,6 +841,39 @@ export class LocalFitnessRepository implements FitnessRepository {
     return originalActionHash;
   }
 
+  // ---- mute and block (device-local) ----
+
+  private getHiddenStore(): Promise<HiddenAthletesStore> {
+    if (!this.hiddenStore) {
+      const opening = HiddenAthletesStore.open('local_demo');
+      this.hiddenStore = opening;
+      opening.catch(() => {
+        if (this.hiddenStore === opening) this.hiddenStore = null;
+      });
+    }
+    return this.hiddenStore;
+  }
+
+  private async hiddenLookup(): Promise<HiddenLookup> {
+    return new HiddenLookup(await this.listHiddenAthletes());
+  }
+
+  async listHiddenAthletes(): Promise<HiddenAthlete[]> {
+    return (await this.getHiddenStore()).list();
+  }
+
+  async setAthleteHidden(
+    agent: AgentPubKeyB64,
+    level: HideLevel | null,
+    displayName?: string,
+  ): Promise<void> {
+    if (agent === (await this.getCurrentAgent())) {
+      throw new LocalRepositoryError('You cannot mute or block yourself.');
+    }
+    await (await this.getHiddenStore()).set(agent, level, displayName);
+    this.emit('hidden_athletes_changed');
+  }
+
   async listPrivacyZones(): Promise<PrivacyZone[]> {
     const db = await this.ensureSeeded();
     const zones = await db.getAll('privacyZones');
@@ -806,6 +892,52 @@ export class LocalFitnessRepository implements FitnessRepository {
     const db = await this.ensureSeeded();
     await db.delete('privacyZones', id);
     this.emit('privacy_zones_changed');
+  }
+
+  async getPrivateActivityData(
+    originalActionHash: ActionHashB64,
+  ): Promise<{ data?: PrivateActivityData; locked: boolean }> {
+    const db = await this.ensureSeeded();
+    const row = await db.get('privateData', originalActionHash);
+    if (!row) return { locked: false };
+    if (!isEncryptedPayload(row.data)) return { data: row.data, locked: false };
+    if (!this.vaultKey) return { locked: true };
+    return { data: await decryptPrivateActivityData(this.vaultKey, row.data), locked: false };
+  }
+
+  async getTrainingSettings(): Promise<{ settings: TrainingSettings; locked: boolean }> {
+    const db = await this.ensureSeeded();
+    const meta = await db.get('meta', 'app_meta');
+    if (meta?.vaultEncryption?.enabled && !this.vaultKey) return { settings: {}, locked: true };
+    const stored = meta?.trainingSettings;
+    if (!stored) return { settings: {}, locked: false };
+    if (!isEncryptedPayload(stored)) return { settings: stored, locked: false };
+    if (!this.vaultKey) return { settings: {}, locked: true };
+    return {
+      settings: await decryptJson<TrainingSettings>(this.vaultKey, stored, TRAINING_SETTINGS_AAD),
+      locked: false,
+    };
+  }
+
+  async saveTrainingSettings(settings: TrainingSettings): Promise<void> {
+    const clean = validateTrainingSettings(settings);
+    const db = await this.ensureSeeded();
+    const before = (await db.get('meta', 'app_meta'))?.vaultEncryption;
+    if (before?.enabled && !this.vaultKey) throw new VaultLockedError();
+    const stored =
+      before?.enabled && this.vaultKey
+        ? await encryptJson(this.vaultKey, clean, TRAINING_SETTINGS_AAD)
+        : clean;
+    // Re-read inside the transaction so a concurrent encryption change is never overwritten.
+    const tx = db.transaction('meta', 'readwrite');
+    const current = await tx.store.get('app_meta');
+    if (!current || current.vaultEncryption?.saltB64 !== before?.saltB64) {
+      await tx.done;
+      throw new VaultLockedError();
+    }
+    await tx.store.put({ ...current, trainingSettings: stored });
+    await tx.done;
+    this.emit('vault_changed');
   }
 
   async getVaultSummary(): Promise<VaultSummary> {
@@ -910,7 +1042,13 @@ export class LocalFitnessRepository implements FitnessRepository {
     const meta = await db.get('meta', 'app_meta');
     if (!meta) throw new LocalRepositoryError('Local vault metadata not found.');
 
+    const training = await this.getTrainingSettings();
+    if (training.locked) throw new VaultLockedError();
+
     const { config, key } = await createVaultEncryptionConfig(passphrase);
+    const trainingSettings = meta.trainingSettings
+      ? await encryptJson(key, training.settings, TRAINING_SETTINGS_AAD)
+      : undefined;
     const allPrivateRows = await db.getAll('privateData');
 
     const encryptedRows: StoredPrivateRecord[] = [];
@@ -938,6 +1076,7 @@ export class LocalFitnessRepository implements FitnessRepository {
     await tx.objectStore('meta').put({
       ...meta,
       vaultEncryption: config,
+      trainingSettings,
     });
     for (const row of encryptedRows) {
       await tx.objectStore('privateData').put(row);
@@ -984,6 +1123,7 @@ export class LocalFitnessRepository implements FitnessRepository {
       excludeHubId: currentMeta?.activeHub.id,
     });
     await this.writeSeedDataset(db, nextDataset);
+    await (await this.getHiddenStore()).clear();
     this.emit('demo_reset');
   }
 
@@ -1004,6 +1144,7 @@ export class LocalFitnessRepository implements FitnessRepository {
     const privateMap = new Map(privateRows.map((p) => [p.originalActionHash, p.data]));
     const myProfile = profiles.find((p) => p.meta.author === currentAgent) ?? null;
 
+    const demoHashes = new Set<string>(meta?.demoRecordHashes ?? []);
     const exportedActivities = [];
     for (const record of myActivities) {
       const raw = privateMap.get(record.meta.originalActionHash) ?? null;
@@ -1014,11 +1155,13 @@ export class LocalFitnessRepository implements FitnessRepository {
       exportedActivities.push({
         record,
         privateData: resolvedPrivate,
+        isDemoData: demoHashes.has(record.meta.originalActionHash),
       });
     }
 
+    const training = await this.getTrainingSettings();
     const payload = {
-      schema: 'trailmesh.local-export.v0.2',
+      schema: LOCAL_EXPORT_SCHEMA,
       exportedAt: new Date().toISOString(),
       mode: 'local_demo',
       localDemoId: meta?.localDemoId,
@@ -1027,9 +1170,60 @@ export class LocalFitnessRepository implements FitnessRepository {
       vaultUnlockedDuringExport: !meta?.vaultEncryption?.enabled || this.vaultKey !== null,
       profile: myProfile,
       privacyZones,
+      trainingSettings: training.locked ? { status: 'locked' } : training.settings,
       activities: exportedActivities,
     };
 
     return JSON.stringify(payload, null, 2);
+  }
+
+  private async restoreTarget(): Promise<RestoreTarget> {
+    const db = await this.ensureSeeded();
+    return {
+      assertReady: async () => {
+        const meta = await db.get('meta', 'app_meta');
+        if (meta?.vaultEncryption?.enabled && !this.vaultKey) throw new VaultLockedError();
+      },
+      listOwnActivities: async () => this.listActivities({ author: await this.getCurrentAgent() }),
+      listTelemetryHashes: async () => (await db.getAllKeys('privateData')).map(String),
+      putTelemetry: async (hash, data) => {
+        const maskedCount = data.maskedPointCount ?? 0;
+        await db.put('privateData', {
+          originalActionHash: hash,
+          data: this.vaultKey ? await encryptPrivateActivityData(this.vaultKey, data) : data,
+          privacyZoneApplied: maskedCount > 0,
+          maskedPointCount: maskedCount,
+        });
+      },
+      createPrivateActivity: async (entry, data) => {
+        await this.createActivity({ ...entry, visibility: 'private' }, data);
+      },
+      listPrivacyZones: () => this.listPrivacyZones(),
+      savePrivacyZone: async (zone) => {
+        await this.savePrivacyZone(zone);
+      },
+      updateProfile: async (profile) => {
+        await this.updateProfile(profile);
+      },
+      isItemError: () => false,
+    };
+  }
+
+  async previewRestore(backup: ParsedBackup): Promise<RestorePreview> {
+    return previewRestore(await this.restoreTarget(), backup);
+  }
+
+  async restoreBackup(backup: ParsedBackup, options?: RestoreOptions): Promise<RestoreResult> {
+    if (this.restoring) throw new LocalRepositoryError('A restore is already running.');
+    this.restoring = true;
+    try {
+      return await runRestore(await this.restoreTarget(), backup, options);
+    } finally {
+      this.restoring = false;
+      this.emit('privacy_zones_changed');
+      this.emit('activities_changed');
+      this.emit('vault_changed');
+      if (options?.restoreProfile) this.emit('profile_changed');
+    }
   }
 }

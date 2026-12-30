@@ -22,16 +22,16 @@ function trailmeshDevSession(command: 'build' | 'serve'): PluginOption {
 /**
  * Content-Security-Policy for production builds (security review finding M3). Injected only
  * at build time: Vite's dev server relies on inline HMR scripts that a strict CSP would block.
- * External origins are exactly the ones the UI already uses (map tiles, Google Fonts — see
- * docs/SECURITY_MODEL.md §12 M1/M2); conductor app websockets are loopback-only.
+ * External origins are exactly the ones the UI already uses (map tiles — see
+ * docs/SECURITY_MODEL.md §12 M1); fonts are bundled (M2); conductor app websockets are loopback-only.
  */
 const PRODUCTION_CSP = [
   "default-src 'self'",
   // 'wasm-unsafe-eval' permits WebAssembly compilation only (libsodium in @holochain/client),
   // not JavaScript eval.
   "script-src 'self' 'wasm-unsafe-eval'",
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "font-src 'self' https://fonts.gstatic.com",
+  "style-src 'self' 'unsafe-inline'",
+  "font-src 'self'",
   "img-src 'self' data: blob: https:",
   "connect-src 'self' ws://127.0.0.1:* ws://localhost:* https://tiles.openfreemap.org",
   "worker-src 'self' blob:",
@@ -83,6 +83,11 @@ export default defineConfig(({command}) => {
         },
       },
     ],
+    build: {
+      // Small font subsets must stay files: inlined data: URIs would violate font-src 'self'.
+      // Returning undefined keeps Vite's default size limit for every other asset.
+      assetsInlineLimit: (file: string) => (file.endsWith('.woff2') ? false : undefined),
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

@@ -51,11 +51,14 @@ fixes were completed by the lead.
 | Feature | Status | Evidence |
 |---|---|---|
 | Publication sanitiser + explicit confirmation | Done (verified) | Unit tests; browser e2e uses the publish-confirmation dialog |
+| Average HR/power/cadence hidden by default on public activities; opt-in in the publish step | Done (verified, unit) | `publication`, `networkVault`, `localRepository` and `holochainRepositoryPayloads` tests (mock transport); not run against a real conductor |
 | Outgoing payload guard | Done (verified) | Unit 33 tests; repository payload tests (S11 mock transport) |
 | Privacy zones (masked centre, effective radius, route split) | Done (verified) | Unit tests; real-process S10: closest approach 405–410 m for a 300 m zone |
+| First-time setup guide, required once per network identity before anything can be shared | Done (verified) | `setupGuide` unit tests; browser e2e 19/19 (2026-12-30): two real conductors, with and without a zone |
 | Network vault (per DNA+agent IndexedDB, AES-GCM, PBKDF2 600k, fail closed) | Done (verified, unit) | `networkVault.test.ts` |
 | Production CSP | Done (verified) | Production build visited in headless Chromium: 0 CSP violations (`docs/SECURITY_MODEL.md` §12) |
-| Third-party fonts/tiles | Open | M1/M2 documented residual risks |
+| Bundled fonts, no Google Fonts (M2) | Done (verified) | Production build in headless Chromium: both fonts load from the app, no Google requests; `bundledFonts.test.ts` |
+| Third-party map tiles | Open | M1 documented residual risk |
 
 ## Phase 4 — frontend integration
 | Feature | Status | Evidence |
@@ -63,7 +66,15 @@ fixes were completed by the lead.
 | `HolochainFitnessRepository` replaces the stub | Done (verified) | Browser e2e Network Mode 10/10 against real conductors |
 | AppContext, pages, publish/restricted/deletion notices | Done (verified) | tsc clean; browser e2e |
 | Network status in Settings (real agent key, DNA hash, connection state) | Done (verified) | Browser e2e asserts `uhCAk…`/`uhC0k…` from the live conductor |
+| Import from a plugged-in device folder (File System Access API, Chrome/Edge) | Partial | `tests/unit/deviceFolder`; exercised in Chromium against a simulated folder in Local Demo Mode (2026-12-30). Not tried with a real watch, a real folder picker or Network Mode |
+| Restore from backup (activities, raw tracks, privacy zones; optional profile, units and goals) | Done (verified) | `tests/unit/repositories/backupRestore.test.ts`; browser e2e: exported by Alice, restored by Bob on a second real conductor (2026-12-30, 17/17). No DNA change |
 | Local Demo Mode | Done (verified after fix) | QA bug B1 (infinite recursion in `syncStatus.ts`) fixed by lead; regression test added; production build renders all pages |
+| Training calendar, heart-rate/power zones, training load; settings kept in the vault | Done (verified in Local Demo; Network Mode unit only) | 2026-12-30: `tests/unit/domain/training.test.ts`, `tests/unit/privacy/trainingSettings.test.ts`; production build driven in headless Chromium (desktop light/dark, 375 px, vault locked). No DNA change |
+
+### Added after v0.3
+| Feature | Status | Evidence |
+|---|---|---|
+| Mute and block (device-local, no DNA change) | Done; not run against a real conductor | `tests/unit/privacy/hiddenAthletes.test.ts`; Local Demo checked in a browser |
 
 ## Phase 5 — QA
 | Suite | Result (executed here, 2026-12-11) |
@@ -72,7 +83,7 @@ fixes were completed by the lead.
 | Sweettest: validation / authorship S4 / multi_agent S1–S13 / transport smoke | 58/58, 14/14, 13/13, 3/3 |
 | Real-process multi-agent (3 `holochain` processes, loopback bootstrap/relay) | 8/8 |
 | Browser e2e (real UI, 2 conductors + Local Demo + mobile) | 16/16 |
-| Unit/contract/privacy (vitest) | 110/110 |
+| Unit/contract/privacy (vitest) | 121/121 |
 | Integrity unit tests | 21/21 |
 | `tsc --noEmit`, `vite build` | clean |
 | CI workflow (GitHub Actions) | passing; [first run](https://github.com/ConorTttttt/Holorun/actions/runs/52644736894) 2026-12-30, same DNA hash as local builds |
@@ -84,18 +95,26 @@ Details: `docs/TEST_REPORT.md`.
   sharing or private membranes (roadmap).
 - Actions (authorship, timing, entry type) of private entries are public metadata.
 - Deletion cannot erase copies held by other peers.
+- Blocking hides an athlete on this device only; it cannot stop them reading or commenting.
 - kitsune2 0.5.4's iroh endpoint binds UDP on 0.0.0.0 (no option).
-- Remote map tiles and Google Fonts (M1/M2).
+- Online map tiles are opt-in and off by default (M1); without them, privacy
+  zones are set by typing coordinates.
 - The production build has no conductor session broker: it needs a launcher (Holochain
   Launcher / Kangaroo) to provide app-websocket credentials. Not packaged.
-- Garmin/device sync is not implemented (not simulated).
+- Device import reads a folder the user picked, only while TrailMesh is open and visible, and
+  only in browsers with `showDirectoryPicker` (not Firefox or Safari, which get multi-file
+  selection). Many newer watches connect by MTP and may not be selectable as a folder.
+- Folder imports are always private and leave the shareable route off the entry. In Network Mode
+  the repository still adds the zone-masked route to the private entry, as for manual imports.
+- Account sync (Garmin Connect, Wahoo, ...) and Bluetooth sync are not built.
 
 ## Roadmap
 1. Restricted sharing: per-audience encryption (X25519 sealed boxes per follower) or a
    private club DNA (cloned cell with membrane proof); remove `restricted_unavailable`.
 2. Packaging: Kangaroo/Launcher webhapp, production session handling, signed releases.
-3. Self-host fonts and offer opt-in or self-hosted map tiles (M1/M2).
+3. Downloadable regional maps so browsing reveals no location (M1).
 4. Multi-agent club scenarios in Sweettest and real-process suites.
 5. Membrane proofs or rate limits against spam (L7); moderation tooling.
-6. Device import pipelines (FIT/TCX) beyond GPX; real device sync only with vendor APIs.
+6. Test folder import with real devices; a desktop shell could watch without an open page.
+   Account sync is out of v1.0 (owner decision, 2026-12-30).
 7. Cross-device identity and key recovery (owner decision).

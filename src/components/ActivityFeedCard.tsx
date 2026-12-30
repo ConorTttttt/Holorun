@@ -28,6 +28,7 @@ import type {
 import { useApp } from '../repositories/AppContext';
 import { getEntrySyncStatus } from './syncStatus';
 import { userSafeMessage } from '../holochain/errors';
+import { AthleteActionsMenu } from './AthleteActionsMenu';
 import { AthleteAvatar } from './AthleteAvatar';
 import { RoutePolylineSvg } from './RoutePolylineSvg';
 import { SportIcon } from './SportIcon';
@@ -47,7 +48,8 @@ export function ActivityFeedCard({
   onToggleFollow,
   onToggleKudos,
 }: ActivityFeedCardProps) {
-  const { currentAgent, backendMode, unit, openActivityDetail, repository, showToast } = useApp();
+  const { currentAgent, backendMode, unit, openActivityDetail, repository, showToast, hiddenByAgent } =
+    useApp();
   const { record, authorProfile, kudos, commentCount, isDemoData } = item;
   const { entry, meta } = record;
 
@@ -56,9 +58,18 @@ export function ActivityFeedCard({
 
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [comments, setComments] = useState<CommentRecord[]>([]);
+  const [commentsLoaded, setCommentsLoaded] = useState(false);
   const [loadingComments, setLoadingComments] = useState(false);
   const [commentBody, setCommentBody] = useState('');
   const [submittingComment, setSubmittingComment] = useState(false);
+
+  // In Network Mode the total comes from the zome and still counts blocked athletes, until the
+  // comments themselves are loaded.
+  const shownCommentCount = commentsLoaded ? comments.length : commentCount;
+  const commentsHidden =
+    commentsLoaded &&
+    commentCount > comments.length &&
+    [...hiddenByAgent.values()].some((a) => a.level === 'blocked');
 
   const authorName = authorProfile?.entry.displayName ?? 'TrailMesh Athlete';
   const syncStatus = getEntrySyncStatus(entry, backendMode);
@@ -73,10 +84,14 @@ export function ActivityFeedCard({
     repository
       .listComments(meta.originalActionHash)
       .then((list) => {
-        if (!cancelled) setComments(list);
+        if (cancelled) return;
+        setComments(list);
+        setCommentsLoaded(true);
       })
       .catch(() => {
-        if (!cancelled) setComments([]);
+        if (cancelled) return;
+        setComments([]);
+        setCommentsLoaded(false);
       })
       .finally(() => {
         if (!cancelled) setLoadingComments(false);
@@ -157,6 +172,7 @@ export function ActivityFeedCard({
             )}
           </div>
         </div>
+        <AthleteActionsMenu agent={meta.author} name={authorName} />
       </div>
 
       {/* Row 2: Dedicated Secondary Row for Honest Sync/Visibility Status & Follow Button */}
@@ -307,7 +323,7 @@ export function ActivityFeedCard({
             title={socialAvailable ? undefined : 'Comments are only available on published (public) activities'}
             data-testid="comments-toggle"
             aria-expanded={commentsOpen}
-            aria-label={`Toggle comments for ${entry.title} (${commentCount})`}
+            aria-label={`Toggle comments for ${entry.title} (${shownCommentCount})`}
             className={`inline-flex items-center gap-1.5 min-h-[36px] rounded-xl border px-3 py-1.5 text-xs font-medium tabular-nums transition-colors cursor-pointer ${
               commentsOpen
                 ? 'border-[#2DD4BF]/50 bg-[#2DD4BF]/10 text-[#0F766E] dark:text-[#2DD4BF]'
@@ -316,7 +332,7 @@ export function ActivityFeedCard({
           >
             <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Comments</span>
-            <span>{Math.max(commentCount, comments.length)}</span>
+            <span>{shownCommentCount}</span>
           </button>
         </div>
 
@@ -354,8 +370,9 @@ export function ActivityFeedCard({
                         <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                           {cName}
                         </span>
-                        <span className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                        <span className="inline-flex items-center gap-1 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
                           {formatRelativeDate(comment.meta.createdAt)}
+                          <AthleteActionsMenu agent={comment.meta.author} name={cName} />
                         </span>
                       </div>
                       <p className="text-xs text-[#334155] dark:text-[#CBD5E1] mt-1 leading-relaxed">
@@ -366,6 +383,12 @@ export function ActivityFeedCard({
                 );
               })}
             </ul>
+          )}
+
+          {commentsHidden && (
+            <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+              Comments from athletes you blocked are hidden.
+            </p>
           )}
 
           <form onSubmit={handleAddComment} data-testid="comment-form" className="flex items-center gap-2">

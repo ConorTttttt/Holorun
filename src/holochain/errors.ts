@@ -6,6 +6,7 @@
  * fixed generic message from `NETWORK_ERROR_MESSAGES`.
  */
 import type { NetworkErrorCode } from '../domain/types';
+import { BackupError } from '../privacy/backup';
 
 export const NETWORK_ERROR_MESSAGES: Record<NetworkErrorCode, string> = {
   SESSION_ENDPOINT_UNREACHABLE:
@@ -176,6 +177,7 @@ const SAFE_ERROR_MESSAGES: Readonly<Record<string, string>> = {
 export function userSafeMessage(err: unknown, fallback = 'Something went wrong.'): string {
   if (err instanceof TrailMeshNetworkError) return err.message;
   if (err instanceof LocalRepositoryError) return err.message || fallback;
+  if (err instanceof BackupError) return err.message;
   if (err instanceof Error) {
     const fixed = SAFE_ERROR_MESSAGES[err.name];
     if (fixed) return fixed;

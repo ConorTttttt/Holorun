@@ -10,14 +10,19 @@ import type {
   DemoHubMetadata,
   FeedItem,
   GetStrategy,
+  HiddenAthlete,
+  HideLevel,
   HolochainRecord,
   KudosLink,
   NetworkStatus,
   PrivacyZone,
   PrivateActivityData,
   RepositoryEvent,
+  TrainingSettings,
   VaultSummary,
 } from '../domain/types';
+import type { ParsedBackup } from '../privacy/backup';
+import type { RestoreOptions, RestorePreview, RestoreResult } from '../privacy/restore';
 
 /**
  * v0.3: explicit publication confirmation. In Network Mode, saving an activity with
@@ -26,6 +31,16 @@ import type {
  */
 export interface PublishOptions {
   confirmPublic?: boolean;
+  /**
+   * The athlete's choice in the publish step: share average heart rate, power and cadence.
+   * Omitted: hidden when an activity is first shared, unchanged if it already was shared.
+   */
+  shareBodyStats?: boolean;
+  /**
+   * Restore only: keep the entry's own (already masked) route instead of deriving a new one
+   * from `privateData`, whose privacy zones may be missing from the backup.
+   */
+  keepEntryRoute?: boolean;
 }
 
 /**
@@ -100,6 +115,15 @@ export interface FitnessRepository {
   subscribe(listener: (event: RepositoryEvent) => void): () => void;
   resetDemoData(): Promise<void>;
 
+  // Mute and block: device-local, never sent to the network. The feed, profile, comment, kudos
+  // and club reads above already leave out hidden athletes. This is not access control.
+  listHiddenAthletes(): Promise<HiddenAthlete[]>;
+  /**
+   * `level: null` unhides. Blocking does not unfollow: callers that want that also call
+   * `toggleFollow`, because removing a follow is a public network change.
+   */
+  setAthleteHidden(agent: AgentPubKeyB64, level: HideLevel | null, displayName?: string): Promise<void>;
+
   // Privacy Zones (v0.2)
   listPrivacyZones(): Promise<PrivacyZone[]>;
   savePrivacyZone(zone: PrivacyZone): Promise<PrivacyZone>;
@@ -111,7 +135,23 @@ export interface FitnessRepository {
   lockVault(): Promise<void>;
   unlockVault(passphrase: string): Promise<void>;
 
+  // On-device training analytics (never leaves the vault)
+  /**
+   * Reads one of the current agent's raw tracks from this device without any network call.
+   * `locked` when the vault is encrypted and locked; `data` absent when none is stored.
+   */
+  getPrivateActivityData(
+    originalActionHash: ActionHashB64,
+  ): Promise<{ data?: PrivateActivityData; locked: boolean }>;
+  getTrainingSettings(): Promise<{ settings: TrainingSettings; locked: boolean }>;
+  /** Replaces all training settings. Throws while the vault is locked. */
+  saveTrainingSettings(settings: TrainingSettings): Promise<void>;
+
   // Metadata & Export helpers
   getActiveDemoHub(): Promise<DemoHubMetadata | null>;
   exportLocalActivitiesJson(): Promise<string>;
+  /** What `restoreBackup` would add. Writes nothing; throws while the vault is locked. */
+  previewRestore(backup: ParsedBackup): Promise<RestorePreview>;
+  /** Adds missing data only; every restored activity is private. Safe to run again. */
+  restoreBackup(backup: ParsedBackup, options?: RestoreOptions): Promise<RestoreResult>;
 }

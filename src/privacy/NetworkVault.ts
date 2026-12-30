@@ -2,7 +2,8 @@
  * Network-Mode Personal Data Vault (owner: Agent 4; docs/SECURITY_MODEL.md §Vault).
  *
  * Device-local IndexedDB store for data that must never leave the device: raw telemetry
- * (`PrivateActivityData`), privacy-zone coordinates and identity redirects.
+ * (`PrivateActivityData`), body stats hidden from the published summary, privacy-zone
+ * coordinates, training settings and identity redirects.
  *
  * Isolation: one database per (DNA hash, agent key) pair, named
  * `trailmesh_net_vault_v1::<first 32 hex of SHA-256("trailmesh.net-vault.v1|dna|agent")>`.
@@ -11,7 +12,7 @@
  * an access-control boundary (see SECURITY_MODEL.md, "malicious web content").
  *
  * Encryption (optional, user-enabled): PBKDF2-SHA256 → AES-GCM-256 via `vaultCrypto.ts`.
- * When enabled, telemetry AND privacy zones are encrypted at rest with additional
+ * When enabled, telemetry, body stats, privacy zones AND training settings are encrypted at rest with additional
  * authenticated data binding them to this vault and record kind. The key lives only in
  * memory (non-extractable CryptoKey); passphrase and key are never persisted. While locked,
  * telemetry reads report `locked`, and zone reads/writes and telemetry writes throw
@@ -34,18 +35,22 @@ import {
   VaultLockedError,
   type AadEncryptedPayload,
 } from '../domain/vaultCrypto';
+import { validateTrainingSettings } from '../domain/training';
 import type {
   ActionHashB64,
   ActivityEntry,
   AgentPubKeyB64,
+  AthleteProfileEntry,
   EncryptedPayload,
   HolochainRecord,
   PrivacyZone,
   PrivateActivityData,
   PrivateTelemetryStatus,
+  TrainingSettings,
   VaultEncryptionConfig,
   VaultSummary,
 } from '../domain/types';
+import { pickBodyStats, type BodyStats } from './bodyStats';
 
 export { InvalidVaultPassphraseError, VaultIntegrityError, VaultLockedError };
 
@@ -64,7 +69,8 @@ export const NETWORK_VAULT_DB_PREFIX = 'trailmesh_net_vault_v1::';
 export const NETWORK_EXPORT_SCHEMA = 'trailmesh.network-export.v1';
 export const MIN_VAULT_PASSPHRASE_LENGTH = 8;
 const LOCAL_DEMO_DB_NAME = 'trailmesh_local_v1';
-const DB_VERSION = 1;
+/** v2 adds the `bodyStats` store. */
+const DB_VERSION = 2;
 const META_ID = 'vault_meta';
 const MAX_REDIRECT_HOPS = 64;
 
@@ -75,6 +81,8 @@ interface VaultMetaRow {
   scopeDigest: string;
   createdAt: number;
   encryption?: VaultEncryptionConfig;
+  /** Encrypted whenever `encryption` is enabled. */
+  trainingSettings?: TrainingSettings | AadEncryptedPayload;
 }
 
 interface TelemetryRow {
@@ -83,6 +91,11 @@ interface TelemetryRow {
   privacyZoneApplied: boolean;
   maskedPointCount: number;
   storedAt: number;
+}
+
+interface BodyStatsRow {
+  originalActionHash: string;
+  data: BodyStats | AadEncryptedPayload;
 }
 
 interface ZoneRow {
@@ -101,6 +114,7 @@ interface RedirectRow {
 interface NetworkVaultDB extends DBSchema {
   meta: { key: string; value: VaultMetaRow };
   telemetry: { key: string; value: TelemetryRow };
+  bodyStats: { key: string; value: BodyStatsRow };
   zones: { key: string; value: ZoneRow };
   redirects: { key: string; value: RedirectRow };
 }
@@ -136,7 +150,7 @@ function normalisePassphrase(passphrase: string): string {
   return passphrase.normalize('NFC');
 }
 
-function validateZone(zone: PrivacyZone): PrivacyZone {
+export function validateZone(zone: PrivacyZone): PrivacyZone {
   const ok =
     zone &&
     typeof zone.id === 'string' &&
@@ -209,6 +223,9 @@ export class NetworkVault {
         if (!database.objectStoreNames.contains('telemetry')) {
           database.createObjectStore('telemetry', { keyPath: 'originalActionHash' });
         }
+        if (!database.objectStoreNames.contains('bodyStats')) {
+          database.createObjectStore('bodyStats', { keyPath: 'originalActionHash' });
+        }
         if (!database.objectStoreNames.contains('zones')) database.createObjectStore('zones', { keyPath: 'id' });
         if (!database.objectStoreNames.contains('redirects')) {
           database.createObjectStore('redirects', { keyPath: 'from' });
@@ -238,7 +255,7 @@ export class NetworkVault {
     if (this.#closed) throw new Error('Vault is closed.');
   }
 
-  #aad(kind: 'telemetry' | 'zone', id?: string): string {
+  #aad(kind: 'telemetry' | 'bodystats' | 'zone' | 'training', id?: string): string {
     return `trailmesh.net-vault.v1|${this.#digest}|${kind}${id !== undefined ? `|${id}` : ''}`;
   }
 
@@ -256,6 +273,12 @@ export class NetworkVault {
     if (!isEncryptedPayload(row.data)) return row.data as PrivateActivityData;
     if (!key) return null;
     return decryptJson<PrivateActivityData>(key, row.data, this.#aad('telemetry'));
+  }
+
+  async #decodeBodyStats(row: BodyStatsRow, key: CryptoKey | null): Promise<BodyStats | null> {
+    if (!isEncryptedPayload(row.data)) return row.data;
+    if (!key) return null;
+    return decryptJson<BodyStats>(key, row.data, this.#aad('bodystats'));
   }
 
   async #decodeZone(row: ZoneRow, key: CryptoKey | null): Promise<PrivacyZone | null> {
@@ -311,18 +334,59 @@ export class NetworkVault {
     });
   }
 
-  /** Moves telemetry to a new identity (works while locked: ciphertext is not hash-bound). */
+  // ---- body stats hidden from the published summary --------------------------
+
+  /** Stores the athlete's own averages; throws `VaultLockedError` while locked. */
+  putBodyStats(originalActionHash: ActionHashB64, stats: BodyStats): Promise<void> {
+    return this.#serial(async () => {
+      this.#assertOpen();
+      const hash = assertHash(originalActionHash);
+      const plain = pickBodyStats(stats);
+      if (!plain) throw new Error('No body stats to store.');
+      const enabled = await this.#encryptionEnabled();
+      if (enabled && !this.#key) throw new VaultLockedError();
+      const data = enabled && this.#key ? await encryptJson(this.#key, plain, this.#aad('bodystats')) : plain;
+      await this.#db.put('bodyStats', { originalActionHash: hash, data });
+    });
+  }
+
+  async getBodyStats(originalActionHash: ActionHashB64): Promise<{ data?: BodyStats; locked: boolean } | null> {
+    this.#assertOpen();
+    const row = await this.#db.get('bodyStats', assertHash(originalActionHash));
+    if (!row) return null;
+    const data = await this.#decodeBodyStats(row, this.#key);
+    return data === null ? { locked: true } : { data, locked: false };
+  }
+
+  deleteBodyStats(originalActionHash: ActionHashB64): Promise<void> {
+    return this.#serial(async () => {
+      this.#assertOpen();
+      await this.#db.delete('bodyStats', assertHash(originalActionHash));
+    });
+  }
+
+  /**
+   * Moves telemetry and body stats to a new identity (works while locked: ciphertext is not
+   * hash-bound).
+   */
   moveTelemetry(from: ActionHashB64, to: ActionHashB64): Promise<void> {
     return this.#serial(async () => {
       this.#assertOpen();
       const src = assertHash(from);
       const dst = assertHash(to);
       if (src === dst) return;
-      const tx = this.#db.transaction('telemetry', 'readwrite');
-      const row = await tx.store.get(src);
+      const tx = this.#db.transaction(['telemetry', 'bodyStats'], 'readwrite');
+      const telemetry = tx.objectStore('telemetry');
+      const row = await telemetry.get(src);
       if (row) {
-        await tx.store.put({ ...row, originalActionHash: dst });
-        await tx.store.delete(src);
+        await telemetry.put({ ...row, originalActionHash: dst });
+        await telemetry.delete(src);
+      }
+      const bodyStats = tx.objectStore('bodyStats');
+      const statsRow = await bodyStats.get(src);
+      if (statsRow) {
+        await bodyStats.put({ ...statsRow, originalActionHash: dst });
+        await bodyStats.delete(src);
       }
       await tx.done;
     });
@@ -370,6 +434,44 @@ export class NetworkVault {
     });
   }
 
+  // ---- training settings ---------------------------------------------------
+
+  async #decodeTrainingSettings(meta: VaultMetaRow, key: CryptoKey | null): Promise<TrainingSettings | null> {
+    const stored = meta.trainingSettings;
+    if (!stored) return {};
+    if (!isEncryptedPayload(stored)) return stored;
+    if (!key) return null;
+    return decryptJson<TrainingSettings>(key, stored, this.#aad('training'));
+  }
+
+  async getTrainingSettings(): Promise<{ settings: TrainingSettings; locked: boolean }> {
+    this.#assertOpen();
+    const meta = await this.#meta();
+    if (meta.encryption?.enabled && !this.#key) return { settings: {}, locked: true };
+    const settings = await this.#decodeTrainingSettings(meta, this.#key);
+    return settings ? { settings, locked: false } : { settings: {}, locked: true };
+  }
+
+  saveTrainingSettings(settings: TrainingSettings): Promise<void> {
+    return this.#serial(async () => {
+      this.#assertOpen();
+      const clean = validateTrainingSettings(settings);
+      const before = (await this.#meta()).encryption;
+      if (before?.enabled && !this.#key) throw new VaultLockedError();
+      const stored = before?.enabled && this.#key ? await encryptJson(this.#key, clean, this.#aad('training')) : clean;
+      // Re-read inside the transaction: this row also holds the salt, so a stale write from
+      // here must never undo encryption that another tab enabled meanwhile.
+      const tx = this.#db.transaction('meta', 'readwrite');
+      const current = await tx.store.get(META_ID);
+      if (!current || current.encryption?.saltB64 !== before?.saltB64) {
+        await tx.done;
+        throw new VaultLockedError();
+      }
+      await tx.store.put({ ...current, trainingSettings: stored });
+      await tx.done;
+    });
+  }
+
   // ---- encryption ----------------------------------------------------------
 
   async getEncryptionState(): Promise<{ enabled: boolean; unlocked: boolean }> {
@@ -380,7 +482,7 @@ export class NetworkVault {
 
   /**
    * Enables encryption (or changes the passphrase when already enabled and unlocked) and
-   * re-encrypts all telemetry and zones. Passphrase and key are never persisted.
+   * re-encrypts all telemetry, body stats, zones and training settings. Passphrase and key are never persisted.
    */
   enableEncryption(passphrase: string): Promise<void> {
     return this.#serial(async () => {
@@ -396,8 +498,9 @@ export class NetworkVault {
       });
 
       // Crypto happens outside the IDB transaction (async Web Crypto would auto-commit it).
-      const [telemetryRows, zoneRows] = await Promise.all([
+      const [telemetryRows, bodyStatsRows, zoneRows] = await Promise.all([
         this.#db.getAll('telemetry'),
+        this.#db.getAll('bodyStats'),
         this.#db.getAll('zones'),
       ]);
       const newTelemetry: TelemetryRow[] = [];
@@ -406,6 +509,12 @@ export class NetworkVault {
         if (!plain) throw new VaultLockedError();
         newTelemetry.push({ ...row, data: await encryptJson(key, plain, this.#aad('telemetry')) });
       }
+      const newBodyStats: BodyStatsRow[] = [];
+      for (const row of bodyStatsRows) {
+        const plain = await this.#decodeBodyStats(row, oldKey);
+        if (!plain) throw new VaultLockedError();
+        newBodyStats.push({ ...row, data: await encryptJson(key, plain, this.#aad('bodystats')) });
+      }
       const newZones: ZoneRow[] = [];
       for (const row of zoneRows) {
         const zone = await this.#decodeZone(row, oldKey);
@@ -413,9 +522,16 @@ export class NetworkVault {
         newZones.push(await this.#encodeZone(zone, key));
       }
 
-      const tx = this.#db.transaction(['meta', 'telemetry', 'zones'], 'readwrite');
-      await tx.objectStore('meta').put({ ...meta, encryption: config });
+      const training = await this.#decodeTrainingSettings(meta, oldKey);
+      if (!training) throw new VaultLockedError();
+      const trainingSettings = meta.trainingSettings
+        ? await encryptJson(key, training, this.#aad('training'))
+        : undefined;
+
+      const tx = this.#db.transaction(['meta', 'telemetry', 'bodyStats', 'zones'], 'readwrite');
+      await tx.objectStore('meta').put({ ...meta, encryption: config, trainingSettings });
       for (const row of newTelemetry) await tx.objectStore('telemetry').put(row);
+      for (const row of newBodyStats) await tx.objectStore('bodyStats').put(row);
       for (const row of newZones) await tx.objectStore('zones').put(row);
       await tx.done;
       this.#key = key;
@@ -427,6 +543,11 @@ export class NetworkVault {
             ...row,
             data: await encryptJson(key, row.data, this.#aad('telemetry')),
           });
+        }
+      }
+      for (const row of await this.#db.getAll('bodyStats')) {
+        if (!isEncryptedPayload(row.data)) {
+          await this.#db.put('bodyStats', { ...row, data: await encryptJson(key, row.data, this.#aad('bodystats')) });
         }
       }
       for (const row of await this.#db.getAll('zones')) {
@@ -477,8 +598,9 @@ export class NetworkVault {
 
   async summarise(ownActivities: Array<HolochainRecord<ActivityEntry>>): Promise<VaultSummary> {
     this.#assertOpen();
-    const [telemetryRows, zoneRows, enabled] = await Promise.all([
+    const [telemetryRows, bodyStatsRows, zoneRows, enabled] = await Promise.all([
       this.#db.getAll('telemetry'),
+      this.#db.getAll('bodyStats'),
       this.#db.getAll('zones'),
       this.#encryptionEnabled(),
     ]);
@@ -526,6 +648,7 @@ export class NetworkVault {
 
     let estimatedBytesUsed = 0;
     for (const r of telemetryRows) estimatedBytesUsed += approxBytes(r);
+    for (const r of bodyStatsRows) estimatedBytesUsed += approxBytes(r);
     for (const r of zoneRows) estimatedBytesUsed += approxBytes(r);
 
     let storageQuotaBytes: number | undefined;
@@ -563,7 +686,11 @@ export class NetworkVault {
    */
   async exportBundle(
     ownActivities: Array<HolochainRecord<ActivityEntry>>,
-    opts: { includeTelemetry: boolean; includePrivacyZones?: boolean },
+    opts: {
+      includeTelemetry: boolean;
+      includePrivacyZones?: boolean;
+      profile?: HolochainRecord<AthleteProfileEntry> | null;
+    },
   ): Promise<string> {
     this.#assertOpen();
     const includeTelemetry = opts?.includeTelemetry === true;
@@ -578,6 +705,8 @@ export class NetworkVault {
     }> = [];
     for (const record of ownActivities) {
       const hash = record.meta.originalActionHash;
+      // The caller merges readable body stats into `record`; report the ones it could not read.
+      if ((await this.getBodyStats(hash))?.locked) lockedItems.push(`bodyStats:${hash}`);
       if (!includeTelemetry) {
         activities.push({ record, telemetry: { status: 'excluded' } });
         continue;
@@ -607,6 +736,13 @@ export class NetworkVault {
       }
     }
 
+    let trainingSettings: TrainingSettings | { status: 'excluded' | 'locked' } = { status: 'excluded' };
+    if (includeTelemetry) {
+      const training = await this.getTrainingSettings();
+      if (training.locked) lockedItems.push('trainingSettings');
+      trainingSettings = training.locked ? { status: 'locked' } : training.settings;
+    }
+
     const redirects = (await this.#db.getAll('redirects')).map((r) => ({ from: r.from, to: r.to }));
 
     const bundle = {
@@ -616,7 +752,7 @@ export class NetworkVault {
       scope: { dnaHash: this.#scope.dnaHash, agentPubKey: this.#scope.agentPubKey },
       notice:
         includeTelemetry || includeZones
-          ? 'Contains sensitive device-local data (raw GPS/sensor telemetry and/or privacy-zone locations). Store it securely; it is NOT encrypted.'
+          ? 'Contains sensitive device-local data (raw GPS/sensor telemetry, training settings and/or privacy-zone locations). Store it securely; it is NOT encrypted.'
           : 'Contains your activity summaries only.',
       vault: {
         encryptionEnabled: enabled,
@@ -625,11 +761,14 @@ export class NetworkVault {
         privacyZonesIncluded: includeZones && unlocked,
       },
       lockedItems,
+      profile: opts.profile ?? null,
       privacyZones,
+      trainingSettings,
       identityRedirects: redirects,
       activities,
     };
-    return JSON.stringify(bundle, null, 2);
+    // Compact: indentation multiplies the size of raw tracks and could exceed the string limit.
+    return JSON.stringify(bundle);
   }
 
   close(): void {

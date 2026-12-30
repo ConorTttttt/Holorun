@@ -10,25 +10,9 @@ import {
 } from '../domain/privacyZones';
 import type { PrivacyZone } from '../domain/types';
 import { useApp, type ThemeMode } from '../repositories/AppContext';
-
-const DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
-const LIGHT_STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
-
-function buildFallbackStyle(theme: ThemeMode): maplibregl.StyleSpecification {
-  return {
-    version: 8,
-    sources: {},
-    layers: [
-      {
-        id: 'pz-fallback-bg',
-        type: 'background',
-        paint: {
-          'background-color': theme === 'dark' ? '#0E151C' : '#EFF4F8',
-        },
-      },
-    ],
-  };
-}
+import { basemapStyle, buildOfflineStyle } from './basemap';
+import './maplibreWorker';
+import { OnlineMapsOptIn } from './OnlineMapsOptIn';
 
 interface PrivacyZonePickerMapProps {
   trueLat: number;
@@ -37,6 +21,7 @@ interface PrivacyZonePickerMapProps {
   maskedLng: number;
   radiusMetres: number;
   theme: ThemeMode;
+  onlineMaps: boolean;
   onSelectLocation: (lat: number, lng: number) => void;
 }
 
@@ -47,6 +32,7 @@ function PrivacyZonePickerMap({
   maskedLng,
   radiusMetres,
   theme,
+  onlineMaps,
   onSelectLocation,
 }: PrivacyZonePickerMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -160,12 +146,12 @@ function PrivacyZonePickerMap({
     const container = containerRef.current;
     if (!container) return;
 
-    usingFallbackRef.current = false;
+    usingFallbackRef.current = !onlineMaps;
     let map: maplibregl.Map;
     try {
       map = new maplibregl.Map({
         container,
-        style: theme === 'dark' ? DARK_STYLE_URL : LIGHT_STYLE_URL,
+        style: basemapStyle(theme, onlineMaps),
         center: [trueLng, trueLat],
         zoom: 12.6,
         attributionControl: { compact: true },
@@ -188,7 +174,7 @@ function PrivacyZonePickerMap({
     const activateFallback = () => {
       if (styleLoaded || usingFallbackRef.current) return;
       usingFallbackRef.current = true;
-      map.setStyle(buildFallbackStyle(styleThemeRef.current));
+      map.setStyle(buildOfflineStyle(styleThemeRef.current));
     };
 
     map.on('style.load', handleStyleLoad);
@@ -211,19 +197,16 @@ function PrivacyZonePickerMap({
       mapRef.current = null;
       map.remove();
     };
+    // Recreated when the online-maps choice changes, so opting out cancels tile requests.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [onlineMaps]);
 
   // Update theme style cleanly
   useEffect(() => {
     const map = mapRef.current;
     if (!map || styleThemeRef.current === theme) return;
     styleThemeRef.current = theme;
-    if (usingFallbackRef.current) {
-      map.setStyle(buildFallbackStyle(theme));
-    } else {
-      map.setStyle(theme === 'dark' ? DARK_STYLE_URL : LIGHT_STYLE_URL);
-    }
+    map.setStyle(basemapStyle(theme, !usingFallbackRef.current));
   }, [theme]);
 
   // Update circle & marker live without re-creating map
@@ -254,9 +237,11 @@ function PrivacyZonePickerMap({
           Randomised offset circle
         </span>
       </div>
-      <div className="pointer-events-none absolute top-2 left-2 max-w-[70%] rounded-lg bg-white/90 dark:bg-[#141C24]/90 px-2 py-1 text-[10px] text-[#64748B] dark:text-[#94A3B8]">
-        Map tiles come from OpenFreeMap, which can see the area you view. You can type coordinates instead.
-      </div>
+      {onlineMaps && (
+        <div className="pointer-events-none absolute top-2 left-2 max-w-[70%] rounded-lg bg-white/90 dark:bg-[#141C24]/90 px-2 py-1 text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+          Map images come from OpenFreeMap, which can see the area you view. You can turn online maps off in Settings.
+        </div>
+      )}
     </div>
   );
 }
@@ -271,7 +256,7 @@ function zoneErrorMessage(err: unknown, fallback: string): string {
 }
 
 export function PrivacyZonesManager() {
-  const { repository, backendMode, activeDemoHub, theme, dataVersion, showToast } = useApp();
+  const { repository, backendMode, activeDemoHub, theme, onlineMaps, setOnlineMaps, dataVersion, showToast } = useApp();
 
   const [zones, setZones] = useState<PrivacyZone[]>([]);
   const [loading, setLoading] = useState(true);
@@ -322,6 +307,11 @@ export function PrivacyZonesManager() {
   const handleSaveNewZone = async (ev: React.FormEvent) => {
     ev.preventDefault();
     if (!label.trim()) return;
+    if (backendMode === 'holochain_network' && trueLat === defaultLat && trueLng === defaultLng) {
+      // A zone left on the form's example place would look like protection without giving any.
+      showToast('Set the zone to your own location first. The form starts on an example place.');
+      return;
+    }
     setSaving(true);
     try {
       const base = createPrivacyZone({
@@ -464,7 +454,9 @@ export function PrivacyZonesManager() {
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="text-[#475569] dark:text-[#94A3B8]">
-                Click anywhere on the map to set the protected location:
+                {onlineMaps
+                  ? 'Click anywhere on the map to set the protected location:'
+                  : 'Type the latitude and longitude of the place to protect below. The preview shows the area that will be hidden.'}
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -495,8 +487,15 @@ export function PrivacyZonesManager() {
               maskedLng={maskedPreview.maskedCenterLng}
               radiusMetres={radiusMetres}
               theme={theme}
+              onlineMaps={onlineMaps}
               onSelectLocation={(lat, lng) => updatePreviewForPoint(lat, lng, radiusMetres)}
             />
+            {!onlineMaps && (
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[#475569] dark:text-[#94A3B8]">
+                <span>Prefer to pick the place on a map?</span>
+                <OnlineMapsOptIn onEnable={() => setOnlineMaps(true)} />
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-3 text-xs">
