@@ -126,7 +126,7 @@ export interface ActivityEntry {
   sourceDevice?: string;
   /** True when headline totals were manually adjusted after GPS recording/import */
   editedTotals?: boolean;
-  /** Granular sharing switch: omit HR, power, and cadence from shared views */
+  /** Omit average HR, power and cadence from shared views. Defaults to on when first shared. */
   hideBiometrics?: boolean;
   /** Granular sharing switch: hide route map completely from shared views (totals only) */
   hideMap?: boolean;

@@ -55,6 +55,7 @@ import {
   type PublicationReport,
   type SanitisedSummary,
 } from '../privacy/publication';
+import { pickBodyStats, resolveHideBiometrics, type BodyStats } from '../privacy/bodyStats';
 import { assertSafeOutgoingPayload } from '../privacy/outgoingGuard';
 
 const SIGNAL_COALESCE_MS = 250;
@@ -217,6 +218,27 @@ export class HolochainFitnessRepository implements FitnessRepository {
     return mapped;
   }
 
+  /**
+   * Fills the owner's hidden averages back in from the device-local vault. Display only:
+   * `buildPublicationPayload` removes them again from anything that is sent.
+   */
+  private async withOwnBodyStats(
+    records: Array<HolochainRecord<ActivityEntry>>,
+  ): Promise<Array<HolochainRecord<ActivityEntry>>> {
+    const self = this.connection.getInfo().agentPubKey;
+    const isHiddenOwn = (r: HolochainRecord<ActivityEntry>) =>
+      r.meta.author === self && r.entry.hideBiometrics === true;
+    if (!records.some(isHiddenOwn)) return records;
+    const vault = await this.getVault();
+    return Promise.all(
+      records.map(async (r) => {
+        if (!isHiddenOwn(r)) return r;
+        const { data } = await vault.getBodyStats(r.meta.originalActionHash);
+        return data ? { ...r, entry: { ...r.entry, ...data } } : r;
+      }),
+    );
+  }
+
   // ------------------------------------------------------------------ vault ---
 
   private closeVault(): void {
@@ -348,19 +370,32 @@ export class HolochainFitnessRepository implements FitnessRepository {
     }
     const vault = await this.getVault();
     if (privateData && (await vault.isLocked())) throw new TrailMeshNetworkError('VAULT_LOCKED');
-    const { summary } = await this.buildSummary(vault, entry, privateData);
+    const toSave: ActivityEntry = {
+      ...entry,
+      hideBiometrics: resolveHideBiometrics({
+        wasShared: false,
+        willBeShared: isPublic,
+        current: entry.hideBiometrics,
+        shareBodyStats: options?.shareBodyStats,
+      }),
+    };
+    const { summary } = await this.buildSummary(vault, toSave, privateData);
+    // Hidden averages are not in the record, so the vault holds the owner's only copy.
+    const hiddenStats = summary.hideBiometrics ? pickBodyStats(entry) : null;
 
     // Security review L6: write the telemetry to the vault BEFORE the zome commit (under a
     // pending local key), so a locked/unwritable vault aborts the save with nothing published,
     // and a post-commit failure can never lose the telemetry. The pending key is local-only.
     let pendingKey: ActionHashB64 | null = null;
-    if (privateData) {
+    if (privateData || hiddenStats) {
       // Local vault row key only (never sent, never shown as a record identity). The `pending:`
       // prefix cannot collide with a real `u…` action hash.
       pendingKey = `pending:${crypto.randomUUID()}` as unknown as ActionHashB64;
       try {
-        await vault.putTelemetry(pendingKey, privateData);
+        if (privateData) await vault.putTelemetry(pendingKey, privateData);
+        if (hiddenStats) await vault.putBodyStats(pendingKey, hiddenStats);
       } catch (err) {
+        await vault.deleteTelemetry(pendingKey).catch(() => undefined);
         if (isVaultLockedError(err)) throw new TrailMeshNetworkError('VAULT_LOCKED');
         throw new TrailMeshNetworkError(
           'CONDUCTOR_ERROR',
@@ -385,6 +420,7 @@ export class HolochainFitnessRepository implements FitnessRepository {
         (isConnectionFailure(err.code) || err.code === 'NOT_CONNECTED');
       if (pendingKey && !outcomeUnknown) {
         await vault.deleteTelemetry(pendingKey).catch(() => undefined);
+        await vault.deleteBodyStats(pendingKey).catch(() => undefined);
       }
       throw err;
     }
@@ -395,8 +431,10 @@ export class HolochainFitnessRepository implements FitnessRepository {
         await vault.moveTelemetry(pendingKey, target);
       } catch {
         try {
-          await vault.putTelemetry(target, privateData as PrivateActivityData);
+          if (privateData) await vault.putTelemetry(target, privateData);
+          if (hiddenStats) await vault.putBodyStats(target, hiddenStats);
           await vault.deleteTelemetry(pendingKey).catch(() => undefined);
+          await vault.deleteBodyStats(pendingKey).catch(() => undefined);
         } catch {
           this.emit('activities_changed');
           throw new TrailMeshNetworkError(
@@ -409,7 +447,7 @@ export class HolochainFitnessRepository implements FitnessRepository {
     this.assertGeneration(generation);
     this.emit('activities_changed');
     this.emit('vault_changed');
-    return mapped;
+    return hiddenStats ? { ...mapped, entry: { ...mapped.entry, ...hiddenStats } } : mapped;
   }
 
   async resolveActivityIdentity(originalActionHash: ActionHashB64): Promise<ActionHashB64> {
@@ -446,9 +484,10 @@ export class HolochainFitnessRepository implements FitnessRepository {
     }
     const vault = await this.getVault();
     const telemetry = await vault.getTelemetry(record.meta.originalActionHash);
+    const [ownRecord] = await this.withOwnBodyStats([record]);
     this.assertGeneration(generation);
     return {
-      record,
+      record: ownRecord,
       privateData: telemetry.data ?? undefined,
       privateDataLocked: telemetry.locked,
       isDemoData: false,
@@ -474,7 +513,7 @@ export class HolochainFitnessRepository implements FitnessRepository {
       records = this.mapActivities(raw);
     } else {
       const raw = await this.call('activities.list_my_activities', { activity_type: activityType });
-      records = this.mapActivities(raw);
+      records = await this.withOwnBodyStats(this.mapActivities(raw));
     }
     this.assertGeneration(generation);
     const query = filter?.search?.trim().toLowerCase();
@@ -516,17 +555,26 @@ export class HolochainFitnessRepository implements FitnessRepository {
     const existing = mapActivityRecord(current);
     if (existing.meta.author !== self) throw new TrailMeshNetworkError('NOT_AUTHOR');
 
-    const merged: ActivityEntry = { ...existing.entry, ...patch };
+    const vault = await this.getVault();
+    const wasHidden = existing.entry.hideBiometrics === true;
+    const stored = wasHidden ? await vault.getBodyStats(resolved) : { data: null, locked: false };
+    const merged: ActivityEntry = { ...existing.entry, ...stored.data, ...patch };
     // Server-derived fields are never taken from the patch.
     delete merged.sharingStatus;
     const isPublic = merged.visibility === 'public';
     if (isPublic && options?.confirmPublic !== true) {
       throw new TrailMeshNetworkError('CONFIRMATION_REQUIRED');
     }
-    const vault = await this.getVault();
+    merged.hideBiometrics = resolveHideBiometrics({
+      wasShared: existing.entry.visibility === 'public',
+      willBeShared: isPublic,
+      current: merged.hideBiometrics,
+      shareBodyStats: options?.shareBodyStats,
+    });
     const { summary } = await this.buildSummary(vault, merged);
+    const undoBodyStats = await this.stageBodyStats(vault, resolved, merged, summary.hideBiometrics, stored);
 
-    const out = await this.call('activities.update_activity', {
+    const send = () => this.call('activities.update_activity', {
       original_action_hash: fromActionHashB64(resolved),
       previous_action_hash: fromActionHashB64(existing.meta.actionHash),
       summary: sanitisedSummaryToWire(summary),
@@ -534,6 +582,15 @@ export class HolochainFitnessRepository implements FitnessRepository {
       club_hash: this.clubHashOrNull(merged),
       confirm_public: isPublic && options?.confirmPublic === true,
     });
+    let out: Awaited<ReturnType<typeof send>>;
+    try {
+      out = await send();
+    } catch (err) {
+      const outcomeUnknown =
+        err instanceof TrailMeshNetworkError && (isConnectionFailure(err.code) || err.code === 'NOT_CONNECTED');
+      if (!outcomeUnknown) await undoBodyStats().catch(() => undefined);
+      throw err;
+    }
     this.assertGeneration(generation);
     const updated = mapActivityRecord(out.record);
     if (out.replaced_original_action_hash) {
@@ -551,7 +608,41 @@ export class HolochainFitnessRepository implements FitnessRepository {
       this.emit('vault_changed');
     }
     this.emit('activities_changed');
-    return updated;
+    return (await this.withOwnBodyStats([updated]))[0];
+  }
+
+  /**
+   * Before an update is sent, stores the averages it hides, so they are never lost. Returns an
+   * undo for a rejected update. While the vault is locked an existing copy is left untouched;
+   * saves that would need to read or write it fail with VAULT_LOCKED.
+   */
+  private async stageBodyStats(
+    vault: VaultPort,
+    hash: ActionHashB64,
+    merged: ActivityEntry,
+    hide: boolean,
+    stored: { data: BodyStats | null; locked: boolean },
+  ): Promise<() => Promise<void>> {
+    const noop = async () => undefined;
+    if (!hide) {
+      // The record carries the averages again; the old copy is ignored while they are shared.
+      if (stored.locked) throw new TrailMeshNetworkError('VAULT_LOCKED');
+      return noop;
+    }
+    const next = pickBodyStats(merged);
+    if (!next && stored.locked) return noop;
+    try {
+      if (next) await vault.putBodyStats(hash, next);
+      else await vault.deleteBodyStats(hash);
+    } catch (err) {
+      if (isVaultLockedError(err)) throw new TrailMeshNetworkError('VAULT_LOCKED');
+      throw new TrailMeshNetworkError(
+        'CONDUCTOR_ERROR',
+        'Your hidden heart rate, power and cadence could not be stored in the Personal Data Vault. Nothing was changed.',
+      );
+    }
+    const previous = stored.data;
+    return () => (previous ? vault.putBodyStats(hash, previous) : vault.deleteBodyStats(hash));
   }
 
   async deleteActivity(originalActionHash: ActionHashB64): Promise<void> {
@@ -562,6 +653,7 @@ export class HolochainFitnessRepository implements FitnessRepository {
     try {
       const vault = await this.getVault();
       await vault.deleteTelemetry(resolved);
+      await vault.deleteBodyStats(resolved);
     } catch {
       // The network record is withdrawn; local telemetry cleanup can be retried from the vault.
     }
@@ -597,7 +689,7 @@ export class HolochainFitnessRepository implements FitnessRepository {
       });
       raw = page.items;
     }
-    const records = this.mapActivities(raw).sort((a, b) => b.entry.startedAt - a.entry.startedAt);
+    const records = (await this.withOwnBodyStats(this.mapActivities(raw))).sort((a, b) => b.entry.startedAt - a.entry.startedAt);
 
     const publicHashes = records
       .filter((r) => r.entry.sharingStatus === 'published')
@@ -817,7 +909,7 @@ export class HolochainFitnessRepository implements FitnessRepository {
 
   private async listOwnActivities(): Promise<Array<HolochainRecord<ActivityEntry>>> {
     const raw = await this.call('activities.list_my_activities', { activity_type: null });
-    return raw.map(mapActivityRecord);
+    return this.withOwnBodyStats(raw.map(mapActivityRecord));
   }
 
   async getVaultSummary(): Promise<VaultSummary> {

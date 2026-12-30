@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { openDB } from 'idb';
+import { deleteDB, openDB } from 'idb';
 import { describe, expect, it } from 'vitest';
 import { createPrivacyZone } from '../../../src/domain/privacyZones';
 import {
@@ -248,6 +248,50 @@ describe('NetworkVault', () => {
     const vault = await NetworkVault.open(scope(), ITER);
     const bad = { ...createPrivacyZone({ label: 'x', trueLat: 1, trueLng: 1, radiusMetres: 300 }), trueLat: Number.NaN };
     await expect(vault.savePrivacyZone(bad)).rejects.toThrow('Invalid privacy zone.');
+    vault.close();
+  });
+
+  it('body stats: encrypted with the vault, unreadable while locked, moved with the activity', async () => {
+    const vault = await NetworkVault.open(scope(), ITER);
+    await vault.putBodyStats(H1, { avgHeartRateBpm: 14299 });
+    await vault.enableEncryption(PASS);
+    expect(await rawRows(vault.dbName)).not.toContain('14299');
+    vault.lock();
+    expect(await vault.getBodyStats(H1)).toEqual({ locked: true });
+    await expect(vault.putBodyStats(H2, { avgPowerWatts: 200 })).rejects.toBeInstanceOf(VaultLockedError);
+    await vault.moveTelemetry(H1, H2);
+    await vault.unlock(PASS);
+    expect(await vault.getBodyStats(H1)).toBeNull();
+    expect(await vault.getBodyStats(H2)).toEqual({ data: { avgHeartRateBpm: 14299 }, locked: false });
+    await vault.deleteBodyStats(H2);
+    expect(await vault.getBodyStats(H2)).toBeNull();
+    vault.close();
+  });
+
+  it('opens a vault created before body stats existed without losing data', async () => {
+    const s = scope();
+    const name = await networkVaultDbName(s);
+    const fresh = await NetworkVault.open(s, ITER);
+    const old = await openDB(name);
+    const meta = await old.get('meta', 'vault_meta');
+    old.close();
+    fresh.close();
+    await deleteDB(name);
+    const v1 = await openDB(name, 1, {
+      upgrade(db) {
+        db.createObjectStore('meta', { keyPath: 'id' });
+        db.createObjectStore('telemetry', { keyPath: 'originalActionHash' });
+        db.createObjectStore('zones', { keyPath: 'id' });
+        db.createObjectStore('redirects', { keyPath: 'from' });
+      },
+    });
+    await v1.put('meta', meta);
+    await v1.put('telemetry', { originalActionHash: H1, data: telemetry(), privacyZoneApplied: true, maskedPointCount: 5, storedAt: 1 });
+    v1.close();
+    const vault = await NetworkVault.open(s, ITER);
+    expect((await vault.getTelemetry(H1))?.data?.rawGpsTrack).toHaveLength(2);
+    await vault.putBodyStats(H1, { avgCadenceRpm: 80 });
+    expect((await vault.getBodyStats(H1))?.data).toEqual({ avgCadenceRpm: 80 });
     vault.close();
   });
 });

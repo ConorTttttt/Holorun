@@ -62,6 +62,7 @@ import { getEntrySyncStatus } from '../components/syncStatus';
 import { useRequestGuard } from '../components/useRequestGuard';
 import { DeletionRetentionNotice } from '../components/DeletionRetentionNotice';
 import { PublishConfirmDialog, type VisibilityDialogKind } from '../components/PublishConfirmDialog';
+import { sharesBodyStatsAlready } from '../privacy/bodyStats';
 import { requiredVisibilityDialog } from '../components/visibilityDialog';
 import { userSafeMessage } from '../holochain/errors';
 import { ActivityRouteMap } from '../components/ActivityRouteMap';
@@ -362,6 +363,7 @@ export function ActivityDetailPage() {
     patch: Partial<ActivityEntry>,
     successMessage: string,
     confirmed = false,
+    shareBodyStats?: boolean,
   ) => {
     if (!record) return;
     const nextVisibility = patch.visibility ?? record.entry.visibility;
@@ -373,6 +375,7 @@ export function ActivityDetailPage() {
     try {
       const updated = await repository.updateActivity(record.meta.originalActionHash, patch, {
         confirmPublic: nextVisibility === 'public' && confirmed,
+        shareBodyStats,
       });
       setRecord(updated);
       if (isNetwork && (nextVisibility === 'followers' || nextVisibility === 'club')) {
@@ -387,11 +390,15 @@ export function ActivityDetailPage() {
     }
   };
 
-  const confirmPendingUpdate = async () => {
+  const confirmPendingUpdate = async (shareBodyStats: boolean) => {
     if (!pendingUpdate) return;
     setUpdateBusy(true);
     try {
-      await applyUpdate(pendingUpdate.patch, pendingUpdate.successMessage, true);
+      const { patch, kind, successMessage } = pendingUpdate;
+      // The dialog has the final say, so describe what was actually chosen there.
+      const message =
+        'hideBiometrics' in patch ? biometricsMessage(!shareBodyStats) : successMessage;
+      await applyUpdate(patch, message, true, kind === 'publish' ? shareBodyStats : undefined);
     } finally {
       setUpdateBusy(false);
       setPendingUpdate(null);
@@ -409,15 +416,16 @@ export function ActivityDetailPage() {
     );
   };
 
+  const biometricsMessage = (hidden: boolean) =>
+    hidden ? 'Biometric metrics hidden from shared views.' : 'Biometric metrics visible in shared views.';
+
   const handleTogglePrivacyField = async (
     field: 'hideBiometrics' | 'hideMap',
     nextValue: boolean,
   ) => {
     const message =
       field === 'hideBiometrics'
-        ? nextValue
-          ? 'Biometric metrics hidden from shared views.'
-          : 'Biometric metrics visible in shared views.'
+        ? biometricsMessage(nextValue)
         : nextValue
           ? 'Route map hidden from shared views (totals only).'
           : 'Shared route map enabled for non-private views.';
@@ -549,6 +557,8 @@ export function ActivityDetailPage() {
   const isActuallyMasked =
     activePrivacyZoneCount > 0 && Boolean(privateData?.privacyZoneApplied) && hiddenPointsCount > 0;
 
+  // Before an activity is shared there is nothing to hide: it is hidden by default on publishing.
+  const isShared = isNetwork ? entry.visibility === 'public' : entry.visibility !== 'private';
   const canDisplayBiometrics = isOwner || !entry.hideBiometrics;
   const showOverviewMapHiddenNotice =
     (isOwner && mapViewMode === 'public' && Boolean(entry.hideMap)) ||
@@ -568,7 +578,10 @@ export function ActivityDetailPage() {
         kind={pendingUpdate?.kind ?? 'publish'}
         entry={pendingUpdate ? { ...entry, ...pendingUpdate.patch } : null}
         busy={updateBusy}
-        onConfirm={() => void confirmPendingUpdate()}
+        initialShareBodyStats={
+          pendingUpdate !== null && sharesBodyStatsAlready(entry, { ...entry, ...pendingUpdate.patch })
+        }
+        onConfirm={(shareBodyStats) => void confirmPendingUpdate(shareBodyStats)}
         onCancel={() => setPendingUpdate(null)}
       />
       {/* Top Breadcrumb & Owner Controls */}
@@ -1612,13 +1625,18 @@ export function ActivityDetailPage() {
                       Hide biometric data
                     </div>
                     <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] mt-1 leading-relaxed">
-                      Omit heart rate, power, and cadence from shared views while keeping them in your private vault.
+                      {isShared
+                        ? 'Omit heart rate, power, and cadence from shared views while keeping them in your private vault.'
+                        : isNetwork
+                          ? 'Hidden by default when you publish. You can choose to share them in the publish step.'
+                          : 'Hidden by default when you share this activity. You can change it here afterwards.'}
                     </p>
                   </div>
                   <input
                     type="checkbox"
                     data-testid="toggle-hide-biometrics"
-                    checked={Boolean(entry.hideBiometrics)}
+                    checked={!isShared || Boolean(entry.hideBiometrics)}
+                    disabled={!isShared}
                     onChange={(ev) =>
                       void handleTogglePrivacyField('hideBiometrics', ev.target.checked)
                     }

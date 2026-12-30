@@ -95,6 +95,18 @@ describe('buildPublicationPayload', () => {
     expect(report.strippedFields).toEqual(expect.arrayContaining(['avgHeartRateBpm', 'avgPowerWatts', 'avgCadenceRpm']));
   });
 
+  it('hides body stats on a public activity unless sharing was explicitly chosen', () => {
+    const byDefault = buildPublicationPayload(baseEntry(), { zones: [] }).summary;
+    expect(byDefault).toMatchObject({ hideBiometrics: true, avgHeartRateBpm: null, avgPowerWatts: null, avgCadenceRpm: null });
+    const shared = buildPublicationPayload(baseEntry({ hideBiometrics: false }), { zones: [] }).summary;
+    expect(shared).toMatchObject({ hideBiometrics: false, avgHeartRateBpm: 148, avgPowerWatts: 250, avgCadenceRpm: 172 });
+  });
+
+  it('keeps body stats in the owner-only summary of a private activity', () => {
+    const { summary } = buildPublicationPayload(baseEntry({ visibility: 'private' }), { zones: [] });
+    expect(summary).toMatchObject({ hideBiometrics: false, avgHeartRateBpm: 148 });
+  });
+
   it('re-masks an existing public route when zones change, and drops its elevation profile', () => {
     const previouslyPublic = maskRouteToSegments(rawTrack, []).segments; // published before the zone existed
     const entry = baseEntry({ publicRouteSegments: previouslyPublic, elevationProfile: [100, 4321, 100] });

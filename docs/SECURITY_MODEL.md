@@ -30,7 +30,8 @@ from whom, by which mechanism, and what is **not** protected.
 | Followers-only | As private summary (`visibility: followers`) | Same as private. Never published | **Fails closed** (`restricted_unavailable`, §9) |
 | Club-only | As private summary (`visibility: club`, `club_hash`) | Same as private. Never published | **Fails closed** (§9) |
 | Raw GPS tracks | Device-local Personal Data Vault (IndexedDB `trailmesh_net_vault_v1::…`) | None | Never in entries/links/signals/logs (`assertSafeOutgoingPayload`); optional AES-GCM at rest |
-| Heart-rate samples | Vault (inside `rawGpsTrack` points) | None (only the optional aggregate `avg_heart_rate_bpm` is in summaries) | As raw GPS; `hideBiometrics` removes the aggregate too |
+| Heart-rate samples | Vault (inside `rawGpsTrack` points) | None (only the optional aggregate `avg_heart_rate_bpm` is in summaries) | As raw GPS; the aggregate is removed from public summaries by default (§6) |
+| Averages hidden from a public summary (HR, power, cadence) | Vault (`bodyStats` store); encrypted at rest when vault encryption is enabled | None | Shown to their owner on this device only; clearing the browser's site data erases them |
 | Power samples | Vault | None (optional aggregate only) | As above |
 | Cadence samples | Vault | None (optional aggregate only) | As above |
 | Original imported files | Not stored; only `originalFileName`/`originalFileFormat` in the vault | None | Parsed in memory; file names never leave the vault |
@@ -125,8 +126,12 @@ can be hidden in v1; users are told that "private" means *content* privacy.
    masks routes on any later update/republication. While the vault is locked zones are
    unreadable and the repository refuses to send a route (`VAULT_LOCKED`, fail closed).
 7. `hideMap` removes route and elevation profile; `hideBiometrics` removes HR/power/cadence
-   aggregates (removed, not hidden; the zome also rejects inconsistent flags,
+   aggregates (removed, not hidden from view; the zome also rejects inconsistent flags,
    `activity.rs:341-351, 400-408`).
+   **`hideBiometrics` is on by default for public activities:** averages are published only when
+   the athlete ticks "Share average heart rate, power and cadence" in the publish step
+   (`shareBodyStats`, `src/privacy/bodyStats.ts`). Activities that were already public keep
+   their setting; copies peers already hold cannot be recalled.
 8. The same sanitiser is used for private summaries, so limits and masking also apply to
    content stored privately (defence in depth if a record later becomes public).
 
@@ -167,9 +172,9 @@ can be hidden in v1; users are told that "private" means *content* privacy.
   Mode (`trailmesh_local_v1`). Identity isolation is not access control against same-origin
   script.
 - Stores: `meta` (scope digest, encryption config: salt/verifier/iterations — no secrets),
-  `telemetry` (keyed by original action hash), `zones`, `redirects` (identity changes).
-- When encryption is enabled, telemetry **and privacy zones** are encrypted. While locked:
-  `getTelemetry` → `{ locked: true }`; `putTelemetry`, `listPrivacyZones`, `savePrivacyZone`
+  `telemetry` and `bodyStats` (keyed by original action hash), `zones`, `redirects` (identity changes).
+- When encryption is enabled, telemetry, body stats **and privacy zones** are encrypted. While locked:
+  `getTelemetry`/`getBodyStats` → `{ locked: true }`; `putTelemetry`, `putBodyStats`, `listPrivacyZones`, `savePrivacyZone`
   → `VaultLockedError` (zone listing throws even if there are no zones, so callers can never
   mistake "locked" for "no zones" and publish unmasked).
 - Plaintext metadata kept for the summary while locked: action hashes, `privacyZoneApplied`,
