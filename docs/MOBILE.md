@@ -89,6 +89,7 @@ The same code is meant to serve iPhone, but no iPhone app has been built. What i
 - Servers for discovery and relay, chosen and run by the project owner.
 - Signing keys and a store listing. The app id `io.github.conortttttt.trailmesh` cannot change after
   the first store release.
+- A faster first launch. The phone compiles the zomes once, which took over a minute on the CI emulator.
 - Updating an installed hApp's coordinator zomes when the app updates.
 - Syncing in the background. Holochain runs while the app is open or recording; otherwise Android may
   stop it at any time.
