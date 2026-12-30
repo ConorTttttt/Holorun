@@ -27,6 +27,8 @@ import type {
   FeedItem,
   FollowLink,
   GetStrategy,
+  HiddenAthlete,
+  HideLevel,
   HolochainRecord,
   KudosLink,
   NetworkStatus,
@@ -40,6 +42,7 @@ import type {
 } from '../domain/types';
 import type { FitnessRepository, PublishOptions } from './FitnessRepository';
 import { LocalRepositoryError } from '../holochain/errors';
+import { HiddenAthletesStore, HiddenLookup } from '../privacy/hiddenAthletes';
 
 interface StoredMetaState {
   id: 'app_meta';
@@ -116,6 +119,7 @@ export class LocalFitnessRepository implements FitnessRepository {
   /** In-memory only AES-GCM CryptoKey — never persisted to IndexedDB or localStorage */
   private vaultKey: CryptoKey | null = null;
   private updateQueue: Promise<unknown> = Promise.resolve();
+  private hiddenStore: Promise<HiddenAthletesStore> | null = null;
 
   private getDb(): Promise<IDBPDatabase<TrailMeshDB>> {
     if (!this.dbPromise) {
@@ -542,13 +546,14 @@ export class LocalFitnessRepository implements FitnessRepository {
     const db = await this.ensureSeeded();
     const currentAgent = await this.getCurrentAgent();
 
-    const [activities, profiles, allKudos, allComments, followingList, meta] = await Promise.all([
+    const [activities, profiles, allKudos, allComments, followingList, meta, hidden] = await Promise.all([
       db.getAll('activities'),
       db.getAll('profiles'),
       db.getAll('kudos'),
       db.getAll('comments'),
       this.listFollowing(currentAgent),
       db.get('meta', 'app_meta'),
+      this.hiddenLookup(),
     ]);
 
     const demoSet = new Set(meta?.demoRecordHashes ?? []);
@@ -558,6 +563,7 @@ export class LocalFitnessRepository implements FitnessRepository {
 
     const kudosByActivity = new Map<string, KudosLink[]>();
     allKudos.forEach((k) => {
+      if (hidden.isBlocked(k.author)) return;
       const list = kudosByActivity.get(k.activityHash) ?? [];
       list.push(k);
       kudosByActivity.set(k.activityHash, list);
@@ -565,6 +571,7 @@ export class LocalFitnessRepository implements FitnessRepository {
 
     const commentCountByActivity = new Map<string, number>();
     allComments.forEach((c) => {
+      if (hidden.isBlocked(c.meta.author)) return;
       const hash = c.entry.activityHash;
       commentCountByActivity.set(hash, (commentCountByActivity.get(hash) ?? 0) + 1);
     });
@@ -575,6 +582,7 @@ export class LocalFitnessRepository implements FitnessRepository {
       if (scope === 'mine') {
         return isMine;
       }
+      if (hidden.isHiddenFromFeeds(record.meta.author)) return false;
       // Private activities NEVER appear in Following, Community, Explore, or Club feeds
       if (vis === 'private') {
         return false;
@@ -617,16 +625,27 @@ export class LocalFitnessRepository implements FitnessRepository {
       await db.put('kudos', link);
     }
 
-    const updated = await db.getAllFromIndex('kudos', 'by-activity', activityHash);
+    const updated = await this.getKudos(activityHash);
     this.emit('social_changed');
     return updated;
+  }
+
+  /** Not in FitnessRepository: kudos for one activity, without blocked athletes. */
+  async getKudos(activityHash: ActionHashB64): Promise<KudosLink[]> {
+    const db = await this.ensureSeeded();
+    const [rows, hidden] = await Promise.all([
+      db.getAllFromIndex('kudos', 'by-activity', activityHash),
+      this.hiddenLookup(),
+    ]);
+    return rows.filter((k) => !hidden.isBlocked(k.author));
   }
 
   async listComments(activityHash: ActionHashB64): Promise<CommentRecord[]> {
     const db = await this.ensureSeeded();
     const rows = await db.getAllFromIndex('comments', 'by-activity', activityHash);
     rows.sort((a, b) => a.meta.createdAt - b.meta.createdAt);
-    return rows;
+    const hidden = await this.hiddenLookup();
+    return rows.filter((c) => !hidden.isBlocked(c.meta.author));
   }
 
   async addComment(activityHash: ActionHashB64, body: string): Promise<CommentRecord> {
@@ -691,12 +710,14 @@ export class LocalFitnessRepository implements FitnessRepository {
 
   async listProfiles(): Promise<Array<HolochainRecord<AthleteProfileEntry>>> {
     const db = await this.ensureSeeded();
-    return db.getAll('profiles');
+    const [profiles, hidden] = await Promise.all([db.getAll('profiles'), this.hiddenLookup()]);
+    return profiles.filter((p) => !hidden.isBlocked(p.meta.author));
   }
 
   async listClubs(): Promise<Array<HolochainRecord<ClubEntry>>> {
     const db = await this.ensureSeeded();
-    return db.getAll('clubs');
+    const [clubs, hidden] = await Promise.all([db.getAll('clubs'), this.hiddenLookup()]);
+    return clubs.filter((c) => c.entry.isMember || !hidden.isBlocked(c.meta.author));
   }
 
   // ---- v0.3 extensions (Local Demo semantics: single-device, no version history) ----
@@ -786,6 +807,39 @@ export class LocalFitnessRepository implements FitnessRepository {
 
   async resolveActivityIdentity(originalActionHash: ActionHashB64): Promise<ActionHashB64> {
     return originalActionHash;
+  }
+
+  // ---- mute and block (device-local) ----
+
+  private getHiddenStore(): Promise<HiddenAthletesStore> {
+    if (!this.hiddenStore) {
+      const opening = HiddenAthletesStore.open('local_demo');
+      this.hiddenStore = opening;
+      opening.catch(() => {
+        if (this.hiddenStore === opening) this.hiddenStore = null;
+      });
+    }
+    return this.hiddenStore;
+  }
+
+  private async hiddenLookup(): Promise<HiddenLookup> {
+    return new HiddenLookup(await this.listHiddenAthletes());
+  }
+
+  async listHiddenAthletes(): Promise<HiddenAthlete[]> {
+    return (await this.getHiddenStore()).list();
+  }
+
+  async setAthleteHidden(
+    agent: AgentPubKeyB64,
+    level: HideLevel | null,
+    displayName?: string,
+  ): Promise<void> {
+    if (agent === (await this.getCurrentAgent())) {
+      throw new LocalRepositoryError('You cannot mute or block yourself.');
+    }
+    await (await this.getHiddenStore()).set(agent, level, displayName);
+    this.emit('hidden_athletes_changed');
   }
 
   async listPrivacyZones(): Promise<PrivacyZone[]> {
@@ -984,6 +1038,7 @@ export class LocalFitnessRepository implements FitnessRepository {
       excludeHubId: currentMeta?.activeHub.id,
     });
     await this.writeSeedDataset(db, nextDataset);
+    await (await this.getHiddenStore()).clear();
     this.emit('demo_reset');
   }
 

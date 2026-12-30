@@ -36,6 +36,7 @@ from whom, by which mechanism, and what is **not** protected.
 | Original imported files | Not stored; only `originalFileName`/`originalFileFormat` in the vault | None | Parsed in memory; file names never leave the vault |
 | Privacy-zone coordinates | Vault (`zones` store); encrypted at rest when vault encryption is enabled | None. Indirectly, the *shape* of masked gaps in public routes (§6) | Masking before publication; outgoing guard rejects `trueLat`/`maskedCenter*`/`privacyZones` keys |
 | Private profile preferences | Author source chain (`ProfilePreferences`, private entry) | Content not published; action metadata public | Private entry type |
+| Muted and blocked athletes | Device-local IndexedDB `trailmesh_hidden_athletes_v1::…`, unencrypted | None (the unfollow that goes with a block is public) | Never passed to a zome call (§8a) |
 | Encryption keys | Browser memory only (non-extractable `CryptoKey`) | None | Never persisted; dropped on `lock()`/`close()`/reload |
 | Vault credentials (passphrase, salt, verifier) | Passphrase: nowhere (typed by user). Salt + verifier + iteration count: vault `meta` row | None | Outgoing guard rejects `passphrase`/`salt*`/`verifier*`/`cipherB64`; export never includes them |
 | Agent signing keys (Ed25519) | Conductor's Lair keystore | Public key public; private key never leaves Lair | Lair; dev keystore passphrase is random per run and passed on stdin only |
@@ -182,6 +183,22 @@ can be hidden in v1; users are told that "private" means *content* privacy.
   summaries, optionally telemetry and (by default with telemetry) zones **in plaintext**
   with a warning; never keys, passphrases, salts, verifiers or ciphertext; lists items it
   could not decrypt in `lockedItems`.
+
+## 8a. Muted and blocked athletes — `src/privacy/hiddenAthletes.ts`
+
+- One IndexedDB database per identity, `trailmesh_hidden_athletes_v1::<digest of dna|agent>`
+  (Local Demo Mode has its own). Rows: agent key, `muted`/`blocked`, name when hidden, time.
+- Device-local: no zome call is made and the list is never published. It is **not encrypted**,
+  even when vault encryption is on, so that hiding keeps working while the vault is locked.
+- Muted: activities are left out of the feeds and Explore. Blocked: comments, kudos, profile and
+  clubs the user has not joined are left out too. Both repositories filter before the UI.
+- If the list cannot be read, feeds report an error rather than show hidden athletes.
+- Blocking also unfollows. That deletes a follow link, which **is** visible on the network.
+- This is **not access control**. A blocked peer can still read public activities and comment on
+  them, and everyone else still sees those comments. A new agent key is a new athlete.
+- `get_social_summaries` returns only a comment total, so a feed card in Network Mode can count
+  blocked comments until its comments are opened.
+- Not part of `exportBundle` or the Local Demo export.
 
 ## 9. Restricted sharing (followers / club) — fails closed
 

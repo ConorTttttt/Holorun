@@ -1,5 +1,6 @@
 import { ActivityFormModal } from './components/ActivityFormModal';
 import { AppShell } from './components/AppShell';
+import { BlockAthleteDialog } from './components/BlockAthleteDialog';
 import { ImportActivityModal } from './components/ImportActivityModal';
 import { ActivitiesPage } from './pages/ActivitiesPage';
 import { ActivityDetailPage } from './pages/ActivityDetailPage';
@@ -50,6 +51,7 @@ export default function App() {
       </AppShell>
       <ActivityFormModal />
       <ImportActivityModal />
+      <BlockAthleteDialog />
     </AppProvider>
   );
 }

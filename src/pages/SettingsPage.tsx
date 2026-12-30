@@ -34,6 +34,7 @@ import {
 import { useApp } from '../repositories/AppContext';
 import { AthleteAvatar } from '../components/AthleteAvatar';
 import { GarminSyncStatusCard } from '../components/GarminSyncStatusCard';
+import { HiddenAthletesManager } from '../components/HiddenAthletesManager';
 import { PrivacyZonesManager } from '../components/PrivacyZonesManager';
 import { NetworkStatusPanel } from '../components/NetworkStatusPanel';
 import { useRequestGuard } from '../components/useRequestGuard';
@@ -641,6 +642,8 @@ export function SettingsPage() {
 
       {/* Randomised Privacy Zones Manager */}
       {isRepositoryReady && <PrivacyZonesManager />}
+
+      {isRepositoryReady && <HiddenAthletesManager />}
 
       {/* Honest Garmin & GPS Watch Sync Status */}
       <GarminSyncStatusCard />

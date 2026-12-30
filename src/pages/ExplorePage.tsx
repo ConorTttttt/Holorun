@@ -6,6 +6,7 @@ import {
   getActivityTypeLabel,
 } from '../domain/analytics';
 import type { AgentPubKeyB64, AthleteProfileEntry, FeedItem, HolochainRecord } from '../domain/types';
+import { AthleteActionsMenu } from '../components/AthleteActionsMenu';
 import { AthleteAvatar } from '../components/AthleteAvatar';
 import { useRequestGuard } from '../components/useRequestGuard';
 import { userSafeMessage } from '../holochain/errors';
@@ -25,6 +26,7 @@ export function ExplorePage() {
     dataVersion,
     openActivityDetail,
     showToast,
+    hiddenByAgent,
   } = useApp();
   const [routes, setRoutes] = useState<FeedItem[]>([]);
   const [profiles, setProfiles] = useState<Array<HolochainRecord<AthleteProfileEntry>>>([]);
@@ -217,7 +219,7 @@ export function ExplorePage() {
                         {p.entry.displayName}
                       </div>
                       <div className="text-xs text-[#64748B] dark:text-[#94A3B8] truncate">
-                        {p.entry.location ?? p.entry.bio}
+                        {hiddenByAgent.has(p.meta.author) ? 'Muted' : (p.entry.location ?? p.entry.bio)}
                       </div>
                     </div>
                     <button
@@ -238,6 +240,7 @@ export function ExplorePage() {
                       )}
                       {isFollowing ? 'Following' : 'Follow'}
                     </button>
+                    <AthleteActionsMenu agent={p.meta.author} name={p.entry.displayName} />
                   </div>
                 );
               })}

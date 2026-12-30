@@ -65,6 +65,11 @@ fixes were completed by the lead.
 | Network status in Settings (real agent key, DNA hash, connection state) | Done (verified) | Browser e2e asserts `uhCAk…`/`uhC0k…` from the live conductor |
 | Local Demo Mode | Done (verified after fix) | QA bug B1 (infinite recursion in `syncStatus.ts`) fixed by lead; regression test added; production build renders all pages |
 
+### Added after v0.3
+| Feature | Status | Evidence |
+|---|---|---|
+| Mute and block (device-local, no DNA change) | Done; not run against a real conductor | `tests/unit/privacy/hiddenAthletes.test.ts`; Local Demo checked in a browser |
+
 ## Phase 5 — QA
 | Suite | Result (executed here, 2026-12-11) |
 |---|---|
@@ -84,6 +89,7 @@ Details: `docs/TEST_REPORT.md`.
   sharing or private membranes (roadmap).
 - Actions (authorship, timing, entry type) of private entries are public metadata.
 - Deletion cannot erase copies held by other peers.
+- Blocking hides an athlete on this device only; it cannot stop them reading or commenting.
 - kitsune2 0.5.4's iroh endpoint binds UDP on 0.0.0.0 (no option).
 - Remote map tiles and Google Fonts (M1/M2).
 - The production build has no conductor session broker: it needs a launcher (Holochain

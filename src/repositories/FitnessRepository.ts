@@ -10,6 +10,8 @@ import type {
   DemoHubMetadata,
   FeedItem,
   GetStrategy,
+  HiddenAthlete,
+  HideLevel,
   HolochainRecord,
   KudosLink,
   NetworkStatus,
@@ -99,6 +101,15 @@ export interface FitnessRepository {
   getNetworkStatus(): Promise<NetworkStatus>;
   subscribe(listener: (event: RepositoryEvent) => void): () => void;
   resetDemoData(): Promise<void>;
+
+  // Mute and block: device-local, never sent to the network. The feed, profile, comment, kudos
+  // and club reads above already leave out hidden athletes. This is not access control.
+  listHiddenAthletes(): Promise<HiddenAthlete[]>;
+  /**
+   * `level: null` unhides. Blocking does not unfollow: callers that want that also call
+   * `toggleFollow`, because removing a follow is a public network change.
+   */
+  setAthleteHidden(agent: AgentPubKeyB64, level: HideLevel | null, displayName?: string): Promise<void>;
 
   // Privacy Zones (v0.2)
   listPrivacyZones(): Promise<PrivacyZone[]>;
