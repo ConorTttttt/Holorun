@@ -14,7 +14,8 @@ import { bytesToStandardBase64, decodeHash, standardBase64ToBytes } from './mapp
 
 export const SESSION_ENDPOINT = '/__trailmesh/session';
 export const AGENTS_ENDPOINT = '/__trailmesh/agents';
-export const SESSION_REQUEST_TIMEOUT_MS = 10_000;
+/** The first session after a conductor starts compiles both networks' WASM (about 10 s on 4 cores). */
+export const SESSION_REQUEST_TIMEOUT_MS = 45_000;
 
 /** Parsed, validated session. `capSecret` must stay in memory only. */
 export interface RuntimeSession {

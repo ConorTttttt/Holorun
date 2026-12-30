@@ -33,7 +33,7 @@ npm run holochain:test    # build, pack, Sweettest, real-process multi-agent net
 npm run build             # production build (with Content-Security-Policy)
 ```
 Browser end-to-end: `npx tsx tests/e2e/network-ui.e2e.ts` (needs a Playwright library and
-Chrome; see `docs/TEST_REPORT.md`).
+Chrome; see `docs/TEST_REPORT.md`). CI runs all of these on every pull request.
 
 ## Documentation
 - `docs/ARCHITECTURE.md`: layers, decisions and data flows

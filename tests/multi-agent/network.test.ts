@@ -11,6 +11,7 @@ import type {
   WireActivityPage,
   WireActivityRecord,
   WireActivitySummary,
+  WireClubRecord,
   WireCommentRecord,
   WireKudosInfo,
   WireProfileRecord,
@@ -213,6 +214,28 @@ describe('real conductors over a loopback network', () => {
     await r.call('bob', 'social', 'unfollow', key('alice'));
     await eventually('bob feed drops alice', async () => !has(await feed('bob'), s2.meta.original_action_hash));
     await r.call('bob', 'social', 'follow', key('alice'));
+  });
+
+  it('club: bob joins and leaves, and alice and charlie see both', async () => {
+    const club = await r.call<WireClubRecord>('alice', 'clubs', 'create_club', {
+      name: 'QA Real Riders', description: 'real-network QA fixture', location: 'Loopback', sport: 'running',
+    });
+    const h = club.meta.original_action_hash;
+    const members = async (who: Label) =>
+      (await r.call<Uint8Array[]>(who, 'clubs', 'list_club_members', h)).map((k) => encodeHashToBase64(k)).sort();
+    const b64 = (...labels: Label[]) => labels.map((l) => encodeHashToBase64(key(l))).sort();
+    const seen = (who: Label, ...expected: Label[]) =>
+      eventually(`${who} sees members ${expected.join(', ')}`, async () => String(await members(who)) === String(b64(...expected)));
+
+    await eventually('bob receives the club', () => r.call<WireClubRecord | null>('bob', 'clubs', 'get_club', h));
+    expect((await r.call<WireClubRecord>('bob', 'clubs', 'join_club', h)).is_member).toBe(true);
+    for (const who of ['alice', 'bob', 'charlie'] as Label[]) await seen(who, 'alice', 'bob');
+
+    const left = await r.call<WireClubRecord>('bob', 'clubs', 'leave_club', h);
+    expect(left.is_member).toBe(false);
+    expect(left.member_count).toBe(1);
+    for (const who of ['alice', 'charlie'] as Label[]) await seen(who, 'alice');
+    expect(await r.call<WireClubRecord[]>('bob', 'clubs', 'list_my_clubs', null)).toEqual([]);
   });
 
   it('S8 + S10 privacy: private marker and true location never reach bob/charlie (API + disk)', async () => {

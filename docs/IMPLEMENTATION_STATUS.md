@@ -33,7 +33,7 @@ fixes were completed by the lead.
 | Profiles + private preferences | Done (verified) | Sweettest S1; real-process S1; browser e2e |
 | Follow/unfollow, following/community/mine feeds | Done (verified) | Sweettest S7; real-process S7 |
 | Kudos (dedupe, remove) and comments | Done (verified) | Sweettest S5, S6; real-process S5, S6; browser e2e |
-| Clubs (create, update, join, leave, directory, member count) | Done (unverified at network level) | Coordinator compiles and passes clippy; no multi-agent club scenario was executed |
+| Clubs (create, update, join, leave, directory, member count) | Done (verified) | Sweettest and real-process club scenarios: create, join, member list, leave, rejoin (2026-12-30). The Clubs page itself has no browser test |
 | Followers/club visibility fails closed (`restricted_unavailable`) | Done (verified) | Sweettest S9 |
 | Ownership from action authorship (coordinator + raw integrity writes) | Done (verified) | Sweettest `authorship` S4 14/14 (probe coordinator performs raw writes) |
 | Private entries never served to other agents | Done (verified at API level) | Sweettest S8; real-process S8 API checks. On-disk scan inconclusive: conductor DBs are encrypted |
@@ -113,8 +113,7 @@ Details: `docs/TEST_REPORT.md`.
    private club DNA (cloned cell with membrane proof); remove `restricted_unavailable`.
 2. Packaging: Kangaroo/Launcher webhapp, production session handling, signed releases.
 3. Downloadable regional maps so browsing reveals no location (M1).
-4. Multi-agent club scenarios in Sweettest and real-process suites.
-5. Membrane proofs or rate limits against spam (L7); moderation tooling.
-6. Test folder import with real devices; a desktop shell could watch without an open page.
+4. Membrane proofs or rate limits against spam (L7); moderation tooling.
+5. Test folder import with real devices; a desktop shell could watch without an open page.
    Account sync is out of v1.0 (owner decision, 2026-12-30).
-7. Cross-device identity and key recovery (owner decision).
+6. Cross-device identity and key recovery (owner decision).

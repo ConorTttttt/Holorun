@@ -694,7 +694,9 @@ export class DeviceFolderWatcher {
   private async settledRefresh(): Promise<void> {
     if (!(await this.refresh()) || this.state.settling === 0) return;
     this.setState({ loading: true });
-    await new Promise((resolve) => setTimeout(resolve, this.options.settleMs));
+    // A timer can fire a millisecond early by the wall clock, and the files would then still
+    // count as being written: "skip existing" would miss them and announce them as new later.
+    await new Promise((resolve) => setTimeout(resolve, this.options.settleMs + 2));
     await this.refresh();
   }
 

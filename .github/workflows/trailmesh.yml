@@ -82,6 +82,26 @@ jobs:
         run: cargo fmt --check -p activities -p profiles -p social -p clubs -p trailmesh_api -p trailmesh_sweettest
       - name: build, pack, Sweettest, real-process multi-agent tests
         run: npm run holochain:test
+      # Real UI in Chrome (preinstalled on the runner) against two real conductors, then demo mode.
+      # Runs after a failed test too, as long as the hApp was packed. Playwright is installed outside
+      # the project on purpose: it is not a project dependency (see tests/e2e/network-ui.e2e.ts).
+      - name: browser tests against real conductors
+        if: ${{ !cancelled() && hashFiles('workdir/trailmesh.happ') != '' }}
+        timeout-minutes: 25
+        env:
+          TM_PLAYWRIGHT_MODULE: ${{ runner.temp }}/playwright/node_modules/playwright
+          TM_E2E_OUT: ${{ runner.temp }}/e2e
+        run: |
+          npm install --prefix "$RUNNER_TEMP/playwright" --no-save --ignore-scripts --no-audit --no-fund playwright@1.63.0
+          npx tsx tests/e2e/network-ui.e2e.ts
+      - name: Keep screenshots and the dev log of failed browser tests
+        if: ${{ failure() && hashFiles('workdir/trailmesh.happ') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-test-output
+          path: ${{ runner.temp }}/e2e
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Save cargo registry + target
         if: ${{ !cancelled() && steps.cargo-cache.outputs.cache-hit != 'true' && hashFiles('workdir/trailmesh.happ') != '' }}
         uses: actions/cache/save@v6
