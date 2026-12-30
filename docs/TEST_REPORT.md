@@ -131,6 +131,11 @@ Playwright **library** loaded from the global install `/opt/node-tools/node_modu
 project dependency (minimal local types in `tests/e2e/pw-types.ts` keep `npm run lint` clean).
 `TM_E2E_UI_URL=<url>` runs only the Local Demo part against an already served UI.
 
+Since 2026-12-30 CI runs this script on every pull request (step "browser tests against real conductors"
+in `.github/workflows/trailmesh.yml`), with the runner's Chrome and Playwright installed outside the
+project. When a step fails, the screenshots and dev log are attached to the run for 7 days.
+The table below is the first recorded run; the script has gained steps since.
+
 QA run before the B1 fix (`TM_E2E SUMMARY 10 passed, 6 failed`, 218 s). After the fix the lead re-ran it: **16 passed, 0 failed** (§6).
 
 | Step | Result |
@@ -217,6 +222,10 @@ still read "Loading..." when checked); this is a weak assertion.
 | S13 | delete withdraws links on all peers | PASS | — | — | PASS |
 | S14 | Local Demo Mode isolated + renders | unit (LocalFitnessRepository) PASS | — | PASS (after B1 fix) | PASS |
 | S15 | Local Demo training/vault/import pages | — | — | PASS (after B1 fix) | PASS |
+| — | clubs: create, join, member list, feed, refused edit | PASS | join PASS | — | PASS |
+| — | clubs: leave and rejoin seen by the other agents | PASS | leave PASS | — | PASS |
+| — | mute and block: hidden for one person only, survive a reload, can be undone; a block ends the follow | unit PASS | — | PASS (2 agents) | PASS |
+| — | training page from an imported run: calendar, load, heart-rate zones after a reload; never shown to a peer | unit PASS | — | PASS (2 agents) | PASS |
 
 ## 8. Blockers, environment notes, resources
 
@@ -238,6 +247,5 @@ still read "Loading..." when checked); this is a weak assertion.
 - Integrity unit tests: `cargo test -p trailmesh_integrity --lib` → 21 passed.
 
 ## 9. Not executed
-- Club scenarios (create/join/leave across agents): not covered by any multi-agent suite.
 - Multi-device and identity recovery: out of scope.
 - Disk-level proof that private content is absent from peers' databases: inconclusive (encrypted DBs).
