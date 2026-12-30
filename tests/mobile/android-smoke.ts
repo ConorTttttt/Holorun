@@ -222,7 +222,7 @@ async function main(): Promise<void> {
     await until('the paused recording', 60, async () => (await page.text('record-open'))?.startsWith('Paused'));
   });
 
-  await step('saves it as a private activity', async () => {
+  const saved = await step('saves it as a private activity', async () => {
     await page.click({ testId: 'record-open' });
     await until('the conductor', 240, () =>
       page.run<boolean>(`document.querySelector('[data-testid="record-finish"]')?.disabled === false`),
@@ -233,9 +233,12 @@ async function main(): Promise<void> {
     await page.run(`document.querySelector('[role="dialog"] form button[type="submit"]').click()`);
     await until('the recording to be cleared', 60, async () => (await page.text('record-open')) === 'Record');
     // 40 fixes 5 m apart, two thirds of them with the screen off.
-    const distance = await page.run<string>(`document.querySelector('main').innerText.match(/0\\.\\d\\d km/)?.[0] ?? ''`);
+    const distance = await until('the distance on the activity page', 30, () =>
+      page.run<string>(`document.querySelector('main').innerText.match(/0\\.\\d\\d km/)?.[0] ?? ''`),
+    );
     if (!/^0\.(1[6-9]|2[01]) km$/.test(distance)) throw new Error(`expected about 0.2 km, got "${distance}"`);
     screenshot('4-activity');
+    return distance;
   });
 
   await step('identity and activity survive a restart', async () => {
@@ -246,8 +249,7 @@ async function main(): Promise<void> {
     const after = await identity(page);
     if (after.agent !== before.agent || after.dna !== before.dna) throw new Error('the identity changed');
     await page.click({ button: 'Activities' });
-    await until('the saved activity', 30, () => page.has('0.'));
-    if (await page.run<boolean>(`/No activities/i.test(document.querySelector('main').innerText)`)) throw new Error('the activity is gone');
+    await until(`the saved activity of ${saved}`, 30, () => page.has(saved.replace(' km', '')));
   });
 
   page.close();
