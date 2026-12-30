@@ -74,6 +74,7 @@ fixes were completed by the lead.
 ### Added after v0.3
 | Feature | Status | Evidence |
 |---|---|---|
+| Planned and repeating workouts, kept in the vault; ticked off by matching activities; in backups | Done (verified in Local Demo; Network Mode unit only) | 2026-12-30: `tests/unit/domain/plannedWorkouts.test.ts`, `tests/unit/privacy/plannedWorkouts.test.ts`, `backupRestore.test.ts`; production build driven in headless Chromium (desktop, 375 px, GPX import, vault locked). No DNA change |
 | Mute and block (device-local, no DNA change) | Done; not run against a real conductor | `tests/unit/privacy/hiddenAthletes.test.ts`; Local Demo checked in a browser |
 
 ## Phase 5 — QA

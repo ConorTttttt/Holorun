@@ -35,6 +35,7 @@ from whom, by which mechanism, and what is **not** protected.
 | Power samples | Vault | None (optional aggregate only) | As above |
 | Cadence samples | Vault | None (optional aggregate only) | As above |
 | Training settings (max/resting heart rate, threshold power) | Vault (`meta` row); encrypted at rest when vault encryption is enabled | None | Not in any entry or profile; outgoing guard rejects the keys. Zones and training load are computed in memory and never stored |
+| Planned workouts (sport, dates, repeat rule, target, note) | Vault (`meta` row); encrypted at rest when vault encryption is enabled | None | Outgoing guard rejects the keys. Whether a plan was done is computed in memory; only ticks and skips set by hand are stored |
 | Original imported files | Not stored; only `originalFileName`/`originalFileFormat` in the vault | None | Parsed in memory; file names never leave the vault |
 | Privacy-zone coordinates | Vault (`zones` store); encrypted at rest when vault encryption is enabled | None. Indirectly, the *shape* of masked gaps in public routes (§6) | Masking before publication; outgoing guard rejects `trueLat`/`maskedCenter*`/`privacyZones` keys |
 | Private profile preferences | Author source chain (`ProfilePreferences`, private entry) | Content not published; action metadata public | Private entry type |
@@ -183,7 +184,7 @@ In Network Mode a zone cannot be saved on the form's built-in example location.
   script.
 - Stores: `meta` (scope digest, encryption config: salt/verifier/iterations — no secrets),
   `telemetry` and `bodyStats` (keyed by original action hash), `zones`, `redirects` (identity changes).
-- When encryption is enabled, telemetry, body stats, privacy zones **and training settings** are encrypted. While locked:
+- When encryption is enabled, telemetry, body stats, privacy zones, training settings **and planned workouts** are encrypted. While locked:
   `getTelemetry`/`getBodyStats` → `{ locked: true }`; `putTelemetry`, `putBodyStats`, `listPrivacyZones`, `savePrivacyZone`
   → `VaultLockedError` (zone listing throws even if there are no zones, so callers can never
   mistake "locked" for "no zones" and publish unmasked).
@@ -194,7 +195,7 @@ In Network Mode a zone cannot be saved on the form's built-in example location.
   crypto runs outside the IDB transaction, then one transaction commits; a sweep encrypts any
   plaintext row another tab wrote meanwhile. Single-tab use is assumed.
 - `exportBundle` (schema `trailmesh.network-export.v1`) is user-authorised; includes
-  summaries, optionally telemetry with training settings and (by default with telemetry) zones **in plaintext**
+  summaries, optionally telemetry with training settings, planned workouts and (by default with telemetry) zones **in plaintext**
   with a warning, plus the user's own profile and muted/blocked athletes; never vault keys, passphrases, salts, verifiers or ciphertext; lists items it
   could not decrypt in `lockedItems`.
 - **Restore** (`backup.ts` reader, `restore.ts` engine): the file is untrusted input. Only known,
@@ -209,7 +210,7 @@ In Network Mode a zone cannot be saved on the form's built-in example location.
   stored, separate from the vault passphrase, no recovery. The file still shows that it is a
   TrailMesh backup and roughly how large. A weak password can be guessed offline.
 - Restore also puts back averages hidden from a public activity (`bodyStats`) and, if none are set
-  here, training settings.
+  here, training settings. Planned workouts are matched by id; ones already here are kept as they are.
 - Restore adds only what is missing. Activities are matched by action hash, else by start time,
   elapsed time and distance, so it can be repeated after an interruption. The public profile is
   restored only if the user ticks it. Local Demo and Network backups are not interchangeable.

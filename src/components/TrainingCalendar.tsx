@@ -1,8 +1,16 @@
 import { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight } from 'lucide-react';
 import { formatDistance, formatDuration, getActivityTypeLabel } from '../domain/analytics';
 import { buildCalendarWeeks, startOfLocalDay, type ActivityLoad } from '../domain/training';
-import type { ActionHashB64, ActivityEntry, HolochainRecord, UnitPreference } from '../domain/types';
+import { occurrencesBetween, resolveOccurrences, toDateKey, type ResolvedOccurrence } from '../domain/plannedWorkouts';
+import type {
+  ActionHashB64,
+  ActivityEntry,
+  HolochainRecord,
+  PlannedWorkout,
+  UnitPreference,
+} from '../domain/types';
+import { PlannedWorkoutRow, type PlannedWorkoutActions } from './PlannedWorkoutRow';
 import { SportIcon } from './SportIcon';
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -22,12 +30,31 @@ function totals(records: ReadonlyArray<HolochainRecord<ActivityEntry>>) {
 
 interface TrainingCalendarProps {
   activities: ReadonlyArray<HolochainRecord<ActivityEntry>>;
+  /** Null while the vault is locked or still loading: plans are then left out. */
+  plans: readonly PlannedWorkout[] | null;
+  planActions: PlannedWorkoutActions;
+  onPlanDay: (date: string) => void;
   loadByHash: ReadonlyMap<string, ActivityLoad>;
   unit: UnitPreference;
   onOpenActivity: (hash: ActionHashB64) => void;
 }
 
-export function TrainingCalendar({ activities, loadByHash, unit, onOpenActivity }: TrainingCalendarProps) {
+function describeDay(activityCount: number, plannedCount: number): string {
+  const parts: string[] = [];
+  if (activityCount > 0) parts.push(`${activityCount} ${activityCount === 1 ? 'activity' : 'activities'}`);
+  if (plannedCount > 0) parts.push(`${plannedCount} planned ${plannedCount === 1 ? 'workout' : 'workouts'}`);
+  return parts.length > 0 ? parts.join(', ') : 'no activities';
+}
+
+export function TrainingCalendar({
+  activities,
+  plans,
+  planActions,
+  onPlanDay,
+  loadByHash,
+  unit,
+  onOpenActivity,
+}: TrainingCalendarProps) {
   const today = startOfLocalDay(Date.now());
   const [month, setMonth] = useState(() => {
     const now = new Date();
@@ -39,9 +66,21 @@ export function TrainingCalendar({ activities, loadByHash, unit, onOpenActivity 
     () => buildCalendarWeeks(activities, month.year, month.month),
     [activities, month],
   );
+  const plannedByDate = useMemo(() => {
+    const byDate = new Map<string, ResolvedOccurrence[]>();
+    if (!plans || plans.length === 0) return byDate;
+    const days = weeks.flat();
+    const from = toDateKey(days[0].dayStartMs);
+    const to = toDateKey(days[days.length - 1].dayStartMs);
+    for (const o of resolveOccurrences(occurrencesBetween(plans, from, to), activities, toDateKey(today))) {
+      byDate.set(o.date, [...(byDate.get(o.date) ?? []), o]);
+    }
+    return byDate;
+  }, [plans, activities, weeks, today]);
   const monthActivities = weeks.flat().flatMap((d) => (d.inMonth ? d.activities : []));
   const monthTotals = totals(monthActivities);
   const selected = weeks.flat().find((d) => d.dayStartMs === selectedDay);
+  const selectedPlans = plannedByDate.get(toDateKey(selectedDay)) ?? [];
 
   const showMonth = (offset: number) => {
     const next = new Date(month.year, month.month + offset, 1);
@@ -106,15 +145,19 @@ export function TrainingCalendar({ activities, loadByHash, unit, onOpenActivity 
                 const isSelected = day.dayStartMs === selectedDay;
                 const count = day.activities.length;
                 const dayTotals = totals(day.activities);
+                const dayPlans = plannedByDate.get(toDateKey(day.dayStartMs)) ?? [];
+                const open = dayPlans.filter((o) => o.status === 'planned' || o.status === 'missed');
+                const hasDone = dayPlans.some((o) => o.status === 'done');
                 return (
                   <button
                     key={day.dayStartMs}
                     type="button"
                     aria-pressed={isSelected}
                     aria-current={day.dayStartMs === today ? 'date' : undefined}
-                    aria-label={`${dayFormat.format(new Date(day.dayStartMs))}, ${
-                      count === 0 ? 'no activities' : `${count} ${count === 1 ? 'activity' : 'activities'}`
-                    }`}
+                    aria-label={`${dayFormat.format(new Date(day.dayStartMs))}, ${describeDay(
+                      count,
+                      dayPlans.filter((o) => o.status !== 'skipped').length,
+                    )}`}
                     onClick={() => setSelectedDay(day.dayStartMs)}
                     className={`flex min-h-14 sm:min-h-20 min-w-0 flex-col items-start gap-1 rounded-lg border p-1.5 text-left ${
                       isSelected
@@ -150,6 +193,24 @@ export function TrainingCalendar({ activities, loadByHash, unit, onOpenActivity 
                         </span>
                       </>
                     )}
+                    {(open.length > 0 || hasDone) && (
+                      <span className="flex flex-wrap items-center gap-0.5 text-[#C2410C] dark:text-[#FF6B35]">
+                        {hasDone && (
+                          <Check className="h-3.5 w-3.5 text-[#0F766E] dark:text-[#2DD4BF]" aria-hidden="true" />
+                        )}
+                        {open.slice(0, 2).map((o) => (
+                          <span
+                            key={o.plan.id}
+                            className={`rounded border border-dashed border-current p-0.5 ${
+                              o.status === 'missed' ? 'opacity-50' : ''
+                            }`}
+                          >
+                            <SportIcon type={o.plan.activityType} className="h-3 w-3" />
+                          </span>
+                        ))}
+                        {open.length > 2 && <span className="text-[10px] font-medium">+{open.length - 2}</span>}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -170,11 +231,33 @@ export function TrainingCalendar({ activities, loadByHash, unit, onOpenActivity 
 
       {selected && (
         <div className="mt-4 border-t border-[#E2E8F0] dark:border-[#25313D] pt-4">
-          <h3 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-            {dayFormat.format(new Date(selected.dayStartMs))}
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+              {dayFormat.format(new Date(selected.dayStartMs))}
+            </h3>
+            {plans && selected.dayStartMs >= today && (
+              <button type="button" className={navButton} onClick={() => onPlanDay(toDateKey(selected.dayStartMs))}>
+                Plan for this day
+              </button>
+            )}
+          </div>
+          {selectedPlans.length > 0 && (
+            <ul className="mt-2 space-y-1">
+              {selectedPlans.map((o) => (
+                <PlannedWorkoutRow
+                  key={`${o.plan.id}|${o.date}`}
+                  occurrence={o}
+                  today={toDateKey(today)}
+                  unit={unit}
+                  actions={planActions}
+                />
+              ))}
+            </ul>
+          )}
           {selected.activities.length === 0 ? (
-            <p className="mt-1 text-sm text-[#64748B] dark:text-[#94A3B8]">No activities on this day.</p>
+            selectedPlans.length === 0 && (
+              <p className="mt-1 text-sm text-[#64748B] dark:text-[#94A3B8]">Nothing on this day.</p>
+            )
           ) : (
             <ul className="mt-2 space-y-1">
               {selected.activities.map((r) => {

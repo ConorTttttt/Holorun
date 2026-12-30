@@ -23,6 +23,7 @@ import { locationNeedles, routeClosestApproach, syntheticTrackThroughHome } from
 const HOME = { lat: 47.3769183, lng: 8.5417123 };
 const START = Date.UTC(2026, 11, 1, 6);
 const PASS = 'unit vault passphrase 123';
+const PLAN = { id: 'plan-1', activityType: 'running' as const, date: '2027-01-05', repeat: { everyWeeks: 1, weekdays: [1] } };
 const TRAINING = { maxHeartRateBpm: 188, restingHeartRateBpm: 50 };
 let nextHash = 1;
 
@@ -122,6 +123,7 @@ async function filledDevice() {
       displayName: 'Robin', bio: 'hi', favouriteSports: ['running'], unitPreference: 'imperial', weeklyDistanceGoalKm: 42,
     });
     await a.repo.saveTrainingSettings(TRAINING);
+    await a.repo.changePlannedWorkouts({ put: [PLAN] });
     await a.repo.setAthleteHidden(asAgentPubKey(encodeHashToBase64(await fakeAgentPubKey(20))), 'blocked', 'Sam');
     await a.repo.createActivity(entry('Public loop', { visibility: 'public' }), telemetry(), { confirmPublic: true });
     await a.repo.createActivity(entry('Private loop', { startedAt: START + 86_400_000 }), telemetry());
@@ -144,7 +146,8 @@ describe('restore in Network Mode', () => {
     await b.on(async () => {
       const backup = parse(json);
       expect(await b.repo.previewRestore(backup)).toEqual({
-        newActivities: 3, detailsToPutBack: 0, alreadyHere: 0, newZones: 1, newHiddenAthletes: 1, addsTrainingSettings: true,
+        newActivities: 3, detailsToPutBack: 0, alreadyHere: 0, newZones: 1, newPlannedWorkouts: 1, newHiddenAthletes: 1,
+        addsTrainingSettings: true,
       });
       expect(b.chain).toHaveLength(0);
 
@@ -167,6 +170,8 @@ describe('restore in Network Mode', () => {
       expect(summaries(b)).toEqual(summaries(a));
       expect((await b.repo.getVaultSummary()).storedRawTelemetryTracks).toBe(2);
       expect((await b.repo.getTrainingSettings()).settings).toEqual(TRAINING);
+      expect((await b.repo.getPlannedWorkouts()).plans).toEqual([PLAN]);
+      expect(JSON.stringify(b.calls)).not.toContain(PLAN.id);
       expect(await b.repo.listHiddenAthletes()).toMatchObject([{ level: 'blocked', displayName: 'Sam' }]);
       // Averages hidden from the public summary come back for their owner, but are not sent.
       const loop = (await b.repo.listActivities()).find((r) => r.entry.title === 'Public loop');
@@ -289,10 +294,12 @@ describe('restore in Network Mode', () => {
     const b = await device(9);
     await b.on(async () => {
       await b.repo.saveTrainingSettings({ maxHeartRateBpm: 170 });
+      await b.repo.changePlannedWorkouts({ put: [{ ...PLAN, note: 'changed here' }] });
       await b.repo.setAthleteHidden(blocked, 'muted');
       expect(await b.repo.restoreBackup(parse(json))).toMatchObject({
-        hiddenAthletesAdded: 0, trainingSettingsRestored: false,
+        plannedWorkoutsAdded: 0, hiddenAthletesAdded: 0, trainingSettingsRestored: false,
       });
+      expect((await b.repo.getPlannedWorkouts()).plans[0].note).toBe('changed here');
       expect((await b.repo.getTrainingSettings()).settings).toEqual({ maxHeartRateBpm: 170 });
       expect((await b.repo.listHiddenAthletes())[0].level).toBe('muted');
     });

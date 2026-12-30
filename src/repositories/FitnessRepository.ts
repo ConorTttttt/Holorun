@@ -15,6 +15,8 @@ import type {
   HolochainRecord,
   KudosLink,
   NetworkStatus,
+  PlannedWorkout,
+  PlannedWorkoutChange,
   PrivacyZone,
   PrivateActivityData,
   RepositoryEvent,
@@ -146,6 +148,10 @@ export interface FitnessRepository {
   getTrainingSettings(): Promise<{ settings: TrainingSettings; locked: boolean }>;
   /** Replaces all training settings. Throws while the vault is locked. */
   saveTrainingSettings(settings: TrainingSettings): Promise<void>;
+  /** Planned workouts, kept in the vault. Empty and `locked` while the vault is locked. */
+  getPlannedWorkouts(): Promise<{ plans: PlannedWorkout[]; locked: boolean }>;
+  /** Throws while the vault is locked. */
+  changePlannedWorkouts(change: PlannedWorkoutChange): Promise<void>;
 
   // Metadata & Export helpers
   getActiveDemoHub(): Promise<DemoHubMetadata | null>;
