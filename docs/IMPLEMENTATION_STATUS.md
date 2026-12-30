@@ -55,7 +55,8 @@ fixes were completed by the lead.
 | Privacy zones (masked centre, effective radius, route split) | Done (verified) | Unit tests; real-process S10: closest approach 405–410 m for a 300 m zone |
 | Network vault (per DNA+agent IndexedDB, AES-GCM, PBKDF2 600k, fail closed) | Done (verified, unit) | `networkVault.test.ts` |
 | Production CSP | Done (verified) | Production build visited in headless Chromium: 0 CSP violations (`docs/SECURITY_MODEL.md` §12) |
-| Third-party fonts/tiles | Open | M1/M2 documented residual risks |
+| Bundled fonts, no Google Fonts (M2) | Done (verified) | Production build in headless Chromium: both fonts load from the app, no Google requests; `bundledFonts.test.ts` |
+| Third-party map tiles | Open | M1 documented residual risk |
 
 ## Phase 4 — frontend integration
 | Feature | Status | Evidence |
@@ -85,7 +86,7 @@ Details: `docs/TEST_REPORT.md`.
 - Actions (authorship, timing, entry type) of private entries are public metadata.
 - Deletion cannot erase copies held by other peers.
 - kitsune2 0.5.4's iroh endpoint binds UDP on 0.0.0.0 (no option).
-- Remote map tiles and Google Fonts (M1/M2).
+- Remote map tiles (M1).
 - The production build has no conductor session broker: it needs a launcher (Holochain
   Launcher / Kangaroo) to provide app-websocket credentials. Not packaged.
 - The CI workflow was written but not executed (no GitHub runner here).
@@ -95,7 +96,7 @@ Details: `docs/TEST_REPORT.md`.
 1. Restricted sharing: per-audience encryption (X25519 sealed boxes per follower) or a
    private club DNA (cloned cell with membrane proof); remove `restricted_unavailable`.
 2. Packaging: Kangaroo/Launcher webhapp, production session handling, signed releases.
-3. Self-host fonts and offer opt-in or self-hosted map tiles (M1/M2).
+3. Offer opt-in or self-hosted map tiles (M1).
 4. Multi-agent club scenarios in Sweettest and real-process suites; run CI on GitHub.
 5. Membrane proofs or rate limits against spam (L7); moderation tooling.
 6. Device import pipelines (FIT/TCX) beyond GPX; real device sync only with vendor APIs.
