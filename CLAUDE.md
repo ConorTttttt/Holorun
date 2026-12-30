@@ -10,6 +10,7 @@ conductor → DNA `trailmesh` (one integrity zome `trailmesh_integrity`, coordin
 Raw telemetry takes a separate path: import → device-local Personal Data Vault (IndexedDB,
 optional AES-GCM) → privacy filtering → explicitly confirmed sanitised summary → DHT.
 Local Demo Mode (`LocalFitnessRepository`, IndexedDB seed data) stays isolated.
+The mobile app (`src-tauri/`, own Cargo workspace) runs the conductor in-process: `docs/MOBILE.md`.
 Details: `docs/ARCHITECTURE.md`, contract: `docs/API_CONTRACT.md`, security: `docs/SECURITY_MODEL.md`.
 
 ## Pinned versions (verified on crates.io / npm, 2026-12-11)
@@ -31,6 +32,7 @@ npm run holochain:test            # Sweettest (Rust) + real-conductor multi-agen
 npm run lint                      # tsc --noEmit
 npm run test:unit                 # TypeScript unit/contract/privacy tests (vitest)
 npm run build                     # Vite production build
+npm run android:build -- --target aarch64   # test APK; needs the packed hApp, see docs/MOBILE.md
 ```
 Binaries are looked up in `$HOLOCHAIN_BIN_DIR`, then `~/.hc-tools/bin`, then `PATH`, and
 their versions are asserted (0.7.2). Use `CARGO_BUILD_JOBS=2` when several agents build.

@@ -36,10 +36,12 @@ Browser end-to-end: `npx tsx tests/e2e/network-ui.e2e.ts` (needs a Playwright li
 Chrome; see `docs/TEST_REPORT.md`).
 
 ## Documentation
+
 - `docs/ARCHITECTURE.md`: layers, decisions and data flows
 - `docs/API_CONTRACT.md`: zome functions, wire format and error codes
 - `docs/SECURITY_MODEL.md`: threat model, privacy guarantees and review findings
 - `docs/DEVELOPMENT_SETUP.md`: toolchain and local network details
+- `docs/MOBILE.md`: the phone app, how to build it and what is missing
 - `docs/TEST_REPORT.md`: what was tested and how
 - `docs/IMPLEMENTATION_STATUS.md`: status, known limitations and roadmap
 - `CLAUDE.md`: conventions for contributors and coding agents

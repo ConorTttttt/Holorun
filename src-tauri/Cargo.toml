@@ -1,0 +1,39 @@
+# The TrailMesh mobile app. A separate workspace from the repository root, with its own
+# Cargo.lock, so nothing here can change the zome builds and therefore the DNA hash.
+[workspace]
+members = ["runtime", "device"]
+
+[package]
+name = "trailmesh_app"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "trailmesh_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+tauri = { version = "2.13", features = [] }
+tauri-plugin-trailmesh-device = { path = "device" }
+tokio = { version = "1", features = ["sync"] }
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+trailmesh_runtime = { path = "runtime" }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+trailmesh_runtime = { path = "runtime", default-features = false, features = ["wasm-interpreter"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
+
+# Unoptimised, compiling a zome on a phone takes minutes.
+[profile.dev.package."*"]
+opt-level = 1
+debug = false

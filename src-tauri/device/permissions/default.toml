@@ -1,0 +1,10 @@
+[default]
+description = "Lets the TrailMesh UI record an activity with the phone's GPS."
+permissions = [
+  "allow-start-recording",
+  "allow-pause-recording",
+  "allow-resume-recording",
+  "allow-stop-recording",
+  "allow-recording-status",
+  "allow-discard-recording",
+]

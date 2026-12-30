@@ -67,6 +67,9 @@ writes to another agent's source chain. Counts are deduplicated per author.
 - **Future desktop (Windows/macOS/Linux):** a desktop shell bundles `holochain` + Lair, runs
   the same broker logic natively and injects session credentials into its webview; public
   bootstrap/relay (or community-run ones) replace the loopback services. Not built in this phase.
+- **Mobile app** (`src-tauri/`, `docs/MOBILE.md`): one app process holds the WebView and the
+  conductor. There is no broker or admin interface; `src/holochain/session.ts` gets its session from
+  native code, which also signs the zome calls.
 - **Browser-only preview (e.g. AI Studio):** Local Demo Mode only; Network Mode shows a
   truthful disconnected state.
 

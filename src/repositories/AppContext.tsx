@@ -15,7 +15,9 @@ import type {
 } from '../domain/types';
 import { agentNeedingSetupGuide, markSetupGuideFinished } from '../domain/setupGuide';
 import { isTrailMeshNetworkError, userSafeMessage } from '../holochain/errors';
-import { fetchRuntimeAgents, isValidAgentLabel } from '../holochain/session';
+import { NATIVE_AGENT_LABEL, fetchRuntimeAgents, isValidAgentLabel } from '../holochain/session';
+import type { ParsedImportActivity } from '../domain/importers';
+import { isNativeApp } from '../mobile/native';
 import { ONLINE_MAPS_STORAGE_KEY, readOnlineMapsConsent } from '../components/basemap';
 import type { FitnessRepository } from './FitnessRepository';
 import { HolochainFitnessRepository } from './HolochainFitnessRepository';
@@ -92,6 +94,9 @@ interface AppContextValue {
   closeActivityModal: () => void;
 
   importModalOpen: boolean;
+  /** Set when the import dialog is saving a phone recording instead of a file. */
+  recordedActivity: { parsed: ParsedImportActivity; onSaved: () => void } | null;
+  openRecordedActivity: (parsed: ParsedImportActivity, onSaved: () => void) => void;
   openImportModal: () => void;
   closeImportModal: () => void;
 
@@ -126,10 +131,13 @@ const holochainRepoSingleton = new HolochainFitnessRepository();
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [backendMode, setBackendModeState] = useState<BackendMode>(() => {
     const saved = window.localStorage.getItem(MODE_STORAGE_KEY);
+    // The installed app carries its own conductor, so real data is the default there.
+    if (saved === null && isNativeApp()) return 'holochain_network';
     return saved === 'holochain_network' ? 'holochain_network' : 'local_demo';
   });
 
   const [selectedRuntimeAgent, setSelectedRuntimeAgentState] = useState<string>(() => {
+    if (isNativeApp()) return NATIVE_AGENT_LABEL;
     const saved = window.localStorage.getItem(RUNTIME_AGENT_STORAGE_KEY);
     return saved && isValidAgentLabel(saved) ? saved : DEFAULT_RUNTIME_AGENT;
   });
@@ -173,6 +181,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     null,
   );
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [recordedActivity, setRecordedActivity] = useState<AppContextValue['recordedActivity']>(null);
   const [hiddenByAgent, setHiddenByAgent] = useState<ReadonlyMap<string, HiddenAthlete>>(new Map());
   const [blockTarget, setBlockTarget] = useState<AppContextValue['blockTarget']>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -408,6 +417,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const openImportModal = useCallback(() => {
+    setRecordedActivity(null);
+    setImportModalOpen(true);
+  }, []);
+
+  const openRecordedActivity = useCallback((parsed: ParsedImportActivity, onSaved: () => void) => {
+    setRecordedActivity({ parsed, onSaved });
     setImportModalOpen(true);
   }, []);
 
@@ -562,6 +577,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       openEditActivityModal,
       closeActivityModal,
       importModalOpen,
+      recordedActivity,
+      openRecordedActivity,
       openImportModal,
       closeImportModal,
       hiddenByAgent,
@@ -617,6 +634,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       openEditActivityModal,
       closeActivityModal,
       importModalOpen,
+      recordedActivity,
+      openRecordedActivity,
       openImportModal,
       closeImportModal,
       hiddenByAgent,

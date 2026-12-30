@@ -18,8 +18,10 @@ import {
   generateSigningKeyPair,
   setSigningCredentials,
   type AppInfo,
+  type CallZomeTransform,
   type Signal,
 } from '@holochain/client';
+import { decode, encode } from '@msgpack/msgpack';
 import type { NetworkErrorCode, RuntimeConnectionState } from '../domain/types';
 import {
   INSTALLED_APP_ID,
@@ -29,7 +31,8 @@ import {
   type ZomeOutput,
 } from './contract';
 import { TrailMeshNetworkError, isConnectionFailure, toNetworkError } from './errors';
-import { requestRuntimeSession, type RuntimeSession } from './session';
+import { requestNativeRuntimeSession, requestRuntimeSession, type RuntimeSession } from './session';
+import { isNativeApp, signNativeZomeCall } from '../mobile/native';
 import { assertSafeOutgoingPayload } from '../privacy/outgoingGuard';
 
 export const CONNECT_TIMEOUT_MS = 15_000;
@@ -48,6 +51,8 @@ export interface ConnectionInfo {
   installedAppId?: string;
   roleName?: string;
   appCompatible?: boolean;
+  /** Mobile app only: false when the build has no servers, so nobody else can be reached. */
+  hasServers?: boolean;
   lastConnectedAt?: number;
   lastActivityAt?: number;
   lastErrorCode?: NetworkErrorCode;
@@ -104,6 +109,26 @@ export function checkAppInfo(appInfo: AppInfo | null | undefined, session: Pick<
   if (!bytesEqual(dna, session.cellId[0]) || !bytesEqual(agent, session.cellId[1])) return 'INCOMPATIBLE_APP';
   if (!bytesEqual(appInfo.agent_pub_key, session.cellId[1])) return 'INCOMPATIBLE_APP';
   return null;
+}
+
+/** Mobile app: the native side signs with the device's own key, for the UI functions only. */
+const nativeCallTransform: CallZomeTransform = {
+  input: async (request) => {
+    // Already signed.
+    if (!('zome_name' in request)) return request;
+    const signed = await signNativeZomeCall(request.zome_name, request.fn_name, encode(request.payload));
+    return { bytes: new Uint8Array(signed.bytes), signature: new Uint8Array(signed.signature) };
+  },
+  output: (response) => decode(response),
+};
+
+/** Browser: the page makes a signing key and the dev broker grants it the UI functions. */
+async function requestBrokerSession(label: string): Promise<RuntimeSession> {
+  const [keyPair, signingKey] = await generateSigningKeyPair();
+  const session = await requestRuntimeSession(label, signingKey);
+  if (!session.capSecret) throw new TrailMeshNetworkError('INVALID_CONFIGURATION');
+  setSigningCredentials(session.cellId, { capSecret: session.capSecret, keyPair, signingKey });
+  return session;
 }
 
 export class HolochainConnection {
@@ -228,15 +253,15 @@ export class HolochainConnection {
     if (!label) throw new TrailMeshNetworkError('INVALID_CONFIGURATION');
     let ws: AppWebsocket | null = null;
     try {
-      const [keyPair, signingKey] = await generateSigningKeyPair();
-      const session = await requestRuntimeSession(label, signingKey);
+      const native = isNativeApp();
+      const session = await (native ? requestNativeRuntimeSession() : requestBrokerSession(label));
       if (gen !== this.generation) throw new TrailMeshNetworkError('NOT_CONNECTED');
-      setSigningCredentials(session.cellId, { capSecret: session.capSecret, keyPair, signingKey });
       ws = await withTimeout(
         AppWebsocket.connect({
           url: new URL(session.appWebsocketUrl),
           token: session.token,
           defaultTimeout: ZOME_CALL_TIMEOUT_MS,
+          callZomeTransform: native ? nativeCallTransform : undefined,
         }),
         CONNECT_TIMEOUT_MS,
       );
@@ -276,6 +301,7 @@ export class HolochainConnection {
         installedAppId: session.installedAppId,
         roleName: session.roleName,
         appCompatible: true,
+        hasServers: session.hasServers,
         lastConnectedAt: now,
         lastActivityAt: now,
         lastErrorCode: undefined,

@@ -1,0 +1,14 @@
+[package]
+name = "tauri-plugin-trailmesh-device"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Phone features TrailMesh needs from Android: a hardware-backed secret and GPS recording."
+links = "tauri-plugin-trailmesh-device"
+
+[build-dependencies]
+tauri-plugin = { version = "2.8", features = ["build"] }
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+tauri = "2.13"

@@ -7,6 +7,13 @@
  */
 import type { NetworkErrorCode } from '../domain/types';
 import { BackupError } from '../privacy/backup';
+import { isNativeApp } from '../mobile/native';
+
+/** Where the installed app needs other words: there is no dev server and no other tab. */
+const NATIVE_MESSAGES: Partial<Record<NetworkErrorCode, string>> = {
+  SESSION_ENDPOINT_UNREACHABLE: 'Holochain could not start on this phone. Close TrailMesh and open it again.',
+  AUTHENTICATION_FAILED: 'This phone could not unlock your TrailMesh keys.',
+};
 
 export const NETWORK_ERROR_MESSAGES: Record<NetworkErrorCode, string> = {
   SESSION_ENDPOINT_UNREACHABLE:
@@ -32,6 +39,7 @@ export const NETWORK_ERROR_MESSAGES: Record<NetworkErrorCode, string> = {
   UNSUPPORTED_OPERATION: 'This operation is not available in Holochain Network Mode.',
   VAULT_LOCKED: 'Your Personal Data Vault is locked. Unlock it to access private telemetry.',
   CONDUCTOR_ERROR: 'The local conductor reported an error.',
+  ...(isNativeApp() ? NATIVE_MESSAGES : {}),
 };
 
 const ALL_CODES = new Set<NetworkErrorCode>(Object.keys(NETWORK_ERROR_MESSAGES) as NetworkErrorCode[]);

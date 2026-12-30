@@ -1,5 +1,6 @@
 import { Info, RefreshCw } from 'lucide-react';
 import { NETWORK_ERROR_MESSAGES } from '../holochain/errors';
+import { isNativeApp } from '../mobile/native';
 import { SESSION_ENDPOINT_LABEL, useApp } from '../repositories/AppContext';
 
 function formatTime(ms: number | undefined): string {
@@ -38,7 +39,7 @@ export function NetworkStatusPanel() {
   return (
     <div data-testid="network-status-panel" className="space-y-4">
       <div className="flex flex-wrap items-end gap-3">
-        <label className="space-y-1 text-xs font-medium text-[#334155] dark:text-[#CBD5E1]">
+        {!isNativeApp() && <label className="space-y-1 text-xs font-medium text-[#334155] dark:text-[#CBD5E1]">
           <span className="block">Runtime agent (dev identity)</span>
           <select
             data-testid="runtime-agent-select"
@@ -52,7 +53,7 @@ export function NetworkStatusPanel() {
               </option>
             ))}
           </select>
-        </label>
+        </label>}
         <button
           type="button"
           data-testid="network-reconnect-settings"
@@ -65,9 +66,19 @@ export function NetworkStatusPanel() {
         </button>
       </div>
 
+      {networkStatus?.hasServers === false && (
+        <p data-testid="network-no-servers" className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-700 dark:text-amber-300 leading-relaxed">
+          This test version is not connected to other people yet. Everything you add, including
+          activities you mark public, stays on this phone.
+        </p>
+      )}
+
       <dl className="rounded-xl border border-[#E2E8F0] dark:border-[#25313D] bg-[#F8FAFC] dark:bg-[#0B1015] px-4 py-2 text-xs">
         <Row label="Runtime connection" value={connectionState} testId="network-connection-state" />
-        <Row label="Session endpoint" value={`${SESSION_ENDPOINT_LABEL} (same origin)`} />
+        <Row
+          label="Session endpoint"
+          value={isNativeApp() ? 'inside this app' : `${SESSION_ENDPOINT_LABEL} (same origin)`}
+        />
         <Row label="App WebSocket URL" value={networkStatus?.appWebsocketUrl ?? '—'} />
         <Row label="Agent public key" value={networkStatus?.agentPubKey ?? '—'} testId="network-agent-pubkey" />
         <Row label="Installed app id" value={networkStatus?.installedAppId ?? '—'} />

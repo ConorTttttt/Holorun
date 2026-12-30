@@ -336,6 +336,8 @@ export interface NetworkStatus {
   runtimeAgentLabel?: string;
   /** Whether every zome function this UI needs is present and callable. */
   appCompatible?: boolean;
+  /** Installed mobile app only: false when this build has no servers to reach other people. */
+  hasServers?: boolean;
   lastConnectedAt?: number;
   /** Last time a zome call or signal succeeded (local conductor activity). */
   lastActivityAt?: number;

@@ -1,5 +1,6 @@
 import { ArrowRight, Loader2, RefreshCw, Settings, WifiOff } from 'lucide-react';
 import { NETWORK_ERROR_MESSAGES } from '../holochain/errors';
+import { isNativeApp } from '../mobile/native';
 import { useApp } from '../repositories/AppContext';
 
 interface HolochainDisconnectedStateProps {
@@ -36,7 +37,9 @@ export function HolochainDisconnectedState({ title, errorMessage }: HolochainDis
       >
         <div className="flex items-center gap-3 text-sm text-[#475569] dark:text-[#94A3B8]">
           <Loader2 className="h-5 w-5 animate-spin text-[#FF6B35]" aria-hidden="true" />
-          {connectionState === 'reconnecting'
+          {isNativeApp()
+            ? 'Starting Holochain on this phone. The first time can take a minute…'
+            : connectionState === 'reconnecting'
             ? `Reconnecting to the local conductor as “${selectedRuntimeAgent}”…`
             : `Connecting to the local conductor as “${selectedRuntimeAgent}”…`}
         </div>
