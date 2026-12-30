@@ -33,7 +33,9 @@ opt-level = "s"
 lto = "thin"
 strip = true
 
-# Unoptimised, compiling a zome on a phone takes minutes.
+# The conductor compiles the zomes on first launch. Without these settings that takes minutes.
 [profile.dev.package."*"]
-opt-level = 1
+opt-level = 3
 debug = false
+debug-assertions = false
+overflow-checks = false

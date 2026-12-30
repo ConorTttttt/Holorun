@@ -1,6 +1,7 @@
 //! Commands the UI uses to reach the conductor. They return error codes, never error text.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use tauri::{AppHandle, Manager, State, Webview};
 use tauri_plugin_trailmesh_device::DeviceExt;
@@ -42,7 +43,15 @@ pub async fn network_session(
             runtime
         }
     };
-    runtime.session().await.map_err(|e| e.code().to_string())
+    let started = Instant::now();
+    let session = runtime.session().await.map_err(|e| e.code().to_string());
+    let step = if session.is_ok() {
+        "session ready"
+    } else {
+        "session failed"
+    };
+    log_step(step, started);
+    session
 }
 
 #[tauri::command]
@@ -80,12 +89,14 @@ async fn start(app: &AppHandle, webview: &Webview) -> Result<Runtime, String> {
         (None, None) => None,
         _ => return Err("INVALID_CONFIGURATION".to_string()),
     };
+    let started = Instant::now();
     let secret = app
         .device()
         .keystore_secret()
         .await
         .map_err(|_| "DEVICE_KEY_UNAVAILABLE".to_string())?;
-    Runtime::start(
+    log_step("device key read", started);
+    let runtime = Runtime::start(
         RuntimeOptions {
             data_dir,
             happ: HAPP.to_vec(),
@@ -96,5 +107,14 @@ async fn start(app: &AppHandle, webview: &Webview) -> Result<Runtime, String> {
         secret.into_bytes(),
     )
     .await
-    .map_err(|e| e.code().to_string())
+    .map_err(|e| e.code().to_string())?;
+    log_step("conductor started", started);
+    Ok(runtime)
+}
+
+/// Test builds only. Fixed text, never error text.
+fn log_step(step: &str, started: Instant) {
+    if cfg!(debug_assertions) {
+        println!("TrailMesh: {step} after {:.1?}", started.elapsed());
+    }
 }

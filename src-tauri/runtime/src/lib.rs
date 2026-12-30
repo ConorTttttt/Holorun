@@ -337,7 +337,9 @@ mod tests {
     fn options(dir: &std::path::Path) -> RuntimeOptions {
         RuntimeOptions {
             data_dir: dir.to_path_buf(),
-            happ: std::fs::read(HAPP_PATH).expect("run holochain:build and holochain:pack first"),
+            // The variable is for running this test on a phone.
+            happ: std::fs::read(std::env::var("TM_TEST_HAPP").unwrap_or(HAPP_PATH.into()))
+                .expect("run holochain:build and holochain:pack first"),
             network_seed: "trailmesh-runtime-test".into(),
             servers: None,
             ui_origin: "http://tauri.localhost".into(),

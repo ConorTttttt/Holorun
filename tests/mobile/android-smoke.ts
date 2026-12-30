@@ -140,7 +140,7 @@ async function diagnose(): Promise<void> {
   };
   print('files of the app', () => adb('shell', 'run-as', APP, 'ls', '-laR', 'no_backup', 'files', 'holochain'));
   const tags = ['AndroidRuntime:E', 'libc:F', 'DEBUG:F', 'RustStdoutStderr:*', 'Tauri/Console:*', 'chromium:E', '*:S'];
-  print('device log', () => adb('logcat', '-d', ...tags));
+  print('device log', () => adb('logcat', '-d', ...tags).replace(/^.*(s_glBind|simple_|dns_config).*\n/gm, ''));
 }
 
 const launch = () => adb('shell', 'am', 'start', '-W', '-n', `${APP}/.MainActivity`);
