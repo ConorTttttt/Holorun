@@ -35,6 +35,7 @@ export interface Page {
   evaluate<R>(fn: () => R): Promise<R>;
   on(event: 'console', cb: (m: ConsoleMessage) => void): void;
   on(event: 'pageerror', cb: (e: Error) => void): void;
+  on(event: 'request', cb: (r: { url(): string }) => void): void;
 }
 
 export interface BrowserContext {

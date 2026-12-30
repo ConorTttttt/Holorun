@@ -31,6 +31,7 @@ const CHROME = process.env.TM_CHROME ?? '/usr/bin/google-chrome';
 
 const MODE_KEY = 'trailmesh_backend_mode';
 const AGENT_KEY = 'trailmesh_runtime_agent';
+const TILE_HOST = 'tiles.openfreemap.org';
 
 const results: Array<{ name: string; ok: boolean; detail: string }> = [];
 function record(name: string, ok: boolean, detail = ''): void {
@@ -317,6 +318,10 @@ async function main(): Promise<number> {
     const demoCtx = await newCtx(browser, 'local_demo', 'alice');
     const demo = await demoCtx.newPage();
     demo.on('pageerror', (e) => consoleErrors.push(`demo pageerror: ${e.message.slice(0, 160)}`));
+    const tileRequests: string[] = [];
+    let mapWorkerFailed = false;
+    demo.on('console', (m) => { if (m.text().includes('Worker failed to load')) mapWorkerFailed = true; });
+    demo.on('request', (r) => { if (new URL(r.url()).hostname === TILE_HOST) tileRequests.push(r.url()); });
     await demo.goto(url);
     currentPage = demo;
     await step('S14 Local Demo: demo feed renders seeded cards', async () => {
@@ -329,6 +334,37 @@ async function main(): Promise<number> {
       await openSettings(demo);
       const n = await demo.getByTestId('network-connection-state').count();
       if (n !== 0) throw new Error('network status panel rendered in Local Demo Mode');
+    });
+    await step('M1 online maps: map server contacted only after opt-in, and not after opt-out', async () => {
+      const openZonePicker = async (): Promise<void> => {
+        await openSettings(demo);
+        await demo.getByRole('button', { name: 'Add Privacy Zone' }).click();
+        await demo.locator('[aria-label="Interactive Privacy Zone centre picker map"] canvas').waitFor({ timeout: 15_000 });
+        await demo.waitForTimeout(3_000);
+      };
+      const openRoute = async (): Promise<void> => {
+        await gotoNav(demo, 'Home');
+        await demo.getByTestId('feed-card').first().getByRole('heading').first().click();
+        await demo.getByTestId('activity-maplibre-map').first().locator('canvas').waitFor({ timeout: 15_000 });
+        await demo.waitForTimeout(3_000);
+      };
+      await openZonePicker();
+      await openRoute();
+      await demo.getByRole('button', { name: 'Show online map' }).click();
+      if (tileRequests.length) throw new Error(`${tileRequests.length} map requests before opt-in`);
+      if (mapWorkerFailed) throw new Error('MapLibre worker did not load, so routes are not drawn');
+      await demo.getByRole('button', { name: 'Turn on online maps' }).click();
+      await demo.waitForTimeout(3_000);
+      const afterOptIn = tileRequests.length;
+      if (afterOptIn === 0) throw new Error('no map requests after opt-in');
+      await openSettings(demo);
+      await demo.getByTestId('settings-online-maps-toggle').click();
+      tileRequests.length = 0;
+      await demo.reload();
+      await openZonePicker();
+      await openRoute();
+      if (tileRequests.length) throw new Error(`${tileRequests.length} map requests after opt-out`);
+      return `0 before, ${afterOptIn} after opt-in, 0 after opt-out`;
     });
     await step('S15 Local Demo: training page renders', async () => {
       await gotoNav(demo, 'Training');

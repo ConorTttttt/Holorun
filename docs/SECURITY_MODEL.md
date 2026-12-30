@@ -18,7 +18,7 @@ from whom, by which mechanism, and what is **not** protected.
 | Network observer | Sees traffic between peers/bootstrap/relay (IP addresses, timing, volume). Peer traffic is encrypted end-to-end by the kitsune2/iroh QUIC transport; the dev relay hop itself is plaintext HTTP on loopback (`relayAllowPlainText`, `scripts/lib/dev-runtime.ts:285-288`). | Partially — content is encrypted in transit; metadata (who talks to whom, when) is not hidden. |
 | Local attacker with disk access | Reads the browser profile (IndexedDB) and conductor data directory (source chain DB, Lair keystore) while the app is not running. | Partially — vault encryption protects telemetry and zones if enabled; source chain and keystore protection depend on the conductor/OS. |
 | Malicious web content in the same browser | Other origins: cannot read TrailMesh IndexedDB or call the session broker (Host/Origin/custom-header checks). Script injected **into the TrailMesh origin** (XSS, malicious dependency): full access. | Cross-origin: yes. Same-origin script: **no protection** (see §12 finding M3). |
-| Third-party services contacted by the UI | Map tile server (OpenFreeMap), Google Fonts, avatar image hosts chosen by other users. Learn IP, timing and viewed map areas. | Documented residual risk (§12 M1, M2, M4). |
+| Third-party services contacted by the UI | Map tile server (OpenFreeMap, only after the user turns online maps on), Google Fonts, avatar image hosts chosen by other users. Learn IP, timing and viewed map areas. | Documented residual risk (§12 M1, M2, M4). |
 | Compromised developer machine / same OS user | Can talk to loopback admin ports. | Out of scope (dev trust assumption, `scripts/vite-plugin-trailmesh-session.ts:30-45`). |
 
 ## 2. Data classification
@@ -270,7 +270,7 @@ files as they existed on 2026-12-11 and should be re-checked after their final c
 ### Resolution status (lead, after integration and QA)
 | ID | Status | Evidence |
 |---|---|---|
-| M1 | **Open** | Remote tiles remain; zone-picker notice only. Roadmap: self-hosted or opt-in tiles. |
+| M1 | **Fixed (opt-in)** | Online maps are off by default (`src/components/basemap.ts`, the only module that names the tile server). Routes and the zone picker use a built-in background with no URLs until the user confirms a notice naming OpenFreeMap, their IP address and viewed areas; Settings turns it off again. Browser e2e: 0 tile requests before opt-in and after opt-out. Residual: users who opt in still reveal viewed areas, and the CSP must keep allowing the tile origin. Roadmap: downloadable regional maps. |
 | M2 | **Open** | Google Fonts still loaded; CSP restricts fonts to that origin. Roadmap: self-host. |
 | M3 | **Fixed for production builds** | `vite.config.ts` `productionCsp()` injects a CSP meta at build time: `script-src 'self' 'wasm-unsafe-eval'` (WASM only, for libsodium in `@holochain/client`; no JS eval), `connect-src 'self' ws://127.0.0.1:* ws://localhost:* https://tiles.openfreemap.org`, `object-src 'none'`, `base-uri 'none'`. Verified: production build served by `vite preview`, headless Chromium visited Home, Activities, Explore, Clubs, Training, Data Vault and an activity detail map: 0 CSP violations, 0 page errors. Not applied to the Vite dev server (inline HMR scripts). |
 | M4 | Fixed by Agent 5 | `AthleteAvatar.tsx`: in Network Mode (or outside the provider) remote avatar URLs are never loaded; initials are shown. Local Demo loads only `https:` URLs. |
