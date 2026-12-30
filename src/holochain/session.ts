@@ -14,7 +14,13 @@ import { bytesToStandardBase64, decodeHash, standardBase64ToBytes } from './mapp
 
 export const SESSION_ENDPOINT = '/__trailmesh/session';
 export const AGENTS_ENDPOINT = '/__trailmesh/agents';
-export const SESSION_REQUEST_TIMEOUT_MS = 10_000;
+const AGENTS_REQUEST_TIMEOUT_MS = 10_000;
+/**
+ * Generous on purpose: the first session after a conductor starts makes it prepare the zomes,
+ * which takes about 5 s on a fast machine and over 10 s on a slow one. The first connection is
+ * not retried, so giving up early would leave the app disconnected until the user reconnects.
+ */
+export const SESSION_REQUEST_TIMEOUT_MS = 60_000;
 
 /** Parsed, validated session. `capSecret` must stay in memory only. */
 export interface RuntimeSession {
@@ -90,7 +96,7 @@ async function readErrorCode(res: Response): Promise<string | undefined> {
 }
 
 export async function fetchRuntimeAgents(): Promise<string[]> {
-  const res = await fetchWithTimeout(AGENTS_ENDPOINT, { method: 'GET', headers: { Accept: 'application/json' } }, SESSION_REQUEST_TIMEOUT_MS);
+  const res = await fetchWithTimeout(AGENTS_ENDPOINT, { method: 'GET', headers: { Accept: 'application/json' } }, AGENTS_REQUEST_TIMEOUT_MS);
   if (!res.ok) {
     throw new TrailMeshNetworkError(mapBrokerError(res.status, await readErrorCode(res)));
   }
