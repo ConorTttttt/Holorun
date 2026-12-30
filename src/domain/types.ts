@@ -126,7 +126,7 @@ export interface ActivityEntry {
   sourceDevice?: string;
   /** True when headline totals were manually adjusted after GPS recording/import */
   editedTotals?: boolean;
-  /** Granular sharing switch: omit HR, power, and cadence from shared views */
+  /** Omit average HR, power and cadence from shared views. Defaults to on when first shared. */
   hideBiometrics?: boolean;
   /** Granular sharing switch: hide route map completely from shared views (totals only) */
   hideMap?: boolean;
@@ -177,6 +177,17 @@ export interface PrivacyZone {
   radiusMetres: number;
   enabled: boolean;
   createdAt: number;
+}
+
+/**
+ * Personal figures for on-device training analytics. Device-local only: kept in the vault and
+ * never part of a profile, entry, link, signal or zome payload.
+ */
+export interface TrainingSettings {
+  maxHeartRateBpm?: number;
+  restingHeartRateBpm?: number;
+  /** Cycling functional threshold power. */
+  thresholdPowerWatts?: number;
 }
 
 export interface VaultEncryptionConfig {
@@ -231,6 +242,21 @@ export interface FollowLink {
   follower: AgentPubKeyB64;
   following: AgentPubKeyB64;
   createdAt: number;
+}
+
+/**
+ * How an athlete is hidden on this device. `muted`: their activities stay out of feeds and
+ * Explore. `blocked`: their comments, kudos, profile and clubs are hidden as well.
+ */
+export type HideLevel = 'muted' | 'blocked';
+
+/** Device-local only; never sent to the network. */
+export interface HiddenAthlete {
+  agent: AgentPubKeyB64;
+  level: HideLevel;
+  /** Name when hidden, so the list stays readable without fetching their profile. */
+  displayName?: string;
+  hiddenAt: number;
 }
 
 export interface WeeklySportGoals {
@@ -370,7 +396,8 @@ export type RepositoryEventType =
   | 'vault_changed'
   | 'demo_reset'
   | 'network_changed'
-  | 'clubs_changed';
+  | 'clubs_changed'
+  | 'hidden_athletes_changed';
 
 export interface RepositoryEvent {
   type: RepositoryEventType;

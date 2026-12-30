@@ -17,6 +17,8 @@
     "holochain:test": "bash scripts/test-holochain.sh"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "6.0.1",
+    "@fontsource-variable/jetbrains-mono": "6.0.1",
     "@garmin/fitsdk": "^21.223.0",
     "@holochain/client": "0.21.2",
     "@tailwindcss/vite": "^4.3.3",

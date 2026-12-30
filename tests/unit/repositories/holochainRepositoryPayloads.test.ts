@@ -19,7 +19,8 @@ import { assertSafeOutgoingPayload } from '../../../src/privacy/outgoingGuard';
 import { HolochainFitnessRepository } from '../../../src/repositories/HolochainFitnessRepository';
 import { createPrivacyZone } from '../../../src/domain/privacyZones';
 import type { ActivityEntry, PrivateActivityData } from '../../../src/domain/types';
-import type { WireActivityRecord, WireCreateActivityInput } from '../../../src/holochain/contract';
+import { TrailMeshNetworkError } from '../../../src/holochain/errors';
+import type { WireActivityRecord, WireCreateActivityInput, WireUpdateActivityInput } from '../../../src/holochain/contract';
 import { locationNeedles, routeClosestApproach, syntheticTrackThroughHome } from '../../shared/geo';
 
 const HOME = { lat: 47.3769183, lng: 8.5417123 };
@@ -53,6 +54,8 @@ async function setup() {
   vi.spyOn(conn, 'getGeneration').mockReturnValue(1);
   vi.spyOn(conn, 'ready').mockResolvedValue(undefined);
   let n = 10;
+  let latest: WireActivityRecord | null = null;
+  let rejectUpdates = false;
   vi.spyOn(conn, 'call').mockImplementation((async (key: string, payload: unknown) => {
     recorded.push({ key, payload: structuredClone(payload) });
     if (key === 'activities.create_activity') {
@@ -72,13 +75,31 @@ async function setup() {
         sharing_status: input.visibility === 'public' ? 'published' : input.visibility === 'private' ? 'private' : 'restricted_unavailable',
         club_hash: null,
       };
+      latest = rec;
       return rec;
+    }
+    if (key === 'activities.get_activity') return latest;
+    if (key === 'activities.list_my_activities') return latest ? [latest] : [];
+    if (key === 'activities.update_activity') {
+      if (rejectUpdates) throw new TrailMeshNetworkError('INVALID_INPUT');
+      const input = payload as WireUpdateActivityInput;
+      const old = latest!;
+      const h = await fakeActionHash(n++);
+      const replaced = (old.visibility === 'public') !== (input.visibility === 'public');
+      latest = {
+        ...old,
+        meta: { ...old.meta, action_hash: h, original_action_hash: replaced ? h : old.meta.original_action_hash },
+        summary: input.summary,
+        visibility: input.visibility,
+        sharing_status: input.visibility === 'public' ? 'published' : 'private',
+      };
+      return { record: latest, replaced_original_action_hash: replaced ? old.meta.original_action_hash : null };
     }
     if (key === 'social.get_kudos' || key === 'social.add_kudos' || key === 'social.remove_kudos') return [];
     if (key === 'sharing.get_sharing_info') return [{ agent, enabled: false, private_profile: false }];
     throw new Error(`unexpected call ${key}`);
   }) as never);
-  return { repo, recorded };
+  return { repo, recorded, rejectUpdates: (v: boolean) => { rejectUpdates = v; } };
 }
 
 function entry(visibility: ActivityEntry['visibility']): ActivityEntry {
@@ -181,4 +202,77 @@ describe('HolochainFitnessRepository outgoing payloads (S10/S11 unit evidence)',
     expect(() => actual.assertSafeOutgoingPayload('activities.create_activity', { rawGpsTrack: [{ lat: 1, lng: 2 }] })).toThrow();
     expect(() => actual.assertSafeOutgoingPayload('activities.create_activity', { passphrase: 'x' })).toThrow();
   });
+});
+
+describe('body stats are hidden by default (mock transport)', () => {
+  const sent = (recorded: Recorded[]) =>
+    (recorded.filter((r) => /create_activity|update_activity/.test(r.key)).at(-1)!.payload as WireCreateActivityInput).summary;
+
+  it('publishing without a choice sends no averages, and the owner still sees them', async () => {
+    const { repo, recorded } = await setup();
+    const created = await repo.createActivity(entry('public'), undefined, { confirmPublic: true });
+    expect(sent(recorded)).toMatchObject({ hide_biometrics: true, avg_heart_rate_bpm: null });
+    expect(created.entry.avgHeartRateBpm).toBe(142);
+    expect((await repo.getActivity(created.meta.originalActionHash))?.record.entry.avgHeartRateBpm).toBe(142);
+    expect((await repo.listActivities())[0].entry.avgHeartRateBpm).toBe(142);
+  });
+
+  it('publishing with the choice made sends the averages', async () => {
+    const { repo, recorded } = await setup();
+    await repo.createActivity(entry('public'), undefined, { confirmPublic: true, shareBodyStats: true });
+    expect(sent(recorded)).toMatchObject({ hide_biometrics: false, avg_heart_rate_bpm: 142 });
+  });
+
+  it('private -> public hides them; sharing later and going private again never loses them', async () => {
+    const { repo, recorded } = await setup();
+    const created = await repo.createActivity(entry('private'));
+    expect(sent(recorded)).toMatchObject({ hide_biometrics: false, avg_heart_rate_bpm: 142 });
+    const pub = await repo.updateActivity(created.meta.originalActionHash, { visibility: 'public' }, { confirmPublic: true });
+    expect(sent(recorded)).toMatchObject({ hide_biometrics: true, avg_heart_rate_bpm: null });
+    expect(pub.entry.avgHeartRateBpm).toBe(142);
+
+    const hash = pub.meta.originalActionHash;
+    await repo.updateActivity(hash, { title: 'Renamed' }, { confirmPublic: true });
+    expect(sent(recorded)).toMatchObject({ title: 'Renamed', hide_biometrics: true, avg_heart_rate_bpm: null });
+    const back = await repo.updateActivity(hash, { visibility: 'private' });
+    expect(back.entry.avgHeartRateBpm).toBe(142);
+
+    const again = back.meta.originalActionHash;
+    await repo.updateActivity(again, { visibility: 'public' }, { confirmPublic: true, shareBodyStats: true });
+    expect(sent(recorded)).toMatchObject({ hide_biometrics: false, avg_heart_rate_bpm: 142 });
+  });
+
+  it('an activity already public with averages keeps them on an ordinary edit', async () => {
+    const { repo, recorded } = await setup();
+    const rec = await repo.createActivity(entry('public'), undefined, { confirmPublic: true, shareBodyStats: true });
+    await repo.updateActivity(rec.meta.originalActionHash, { title: 'Renamed' }, { confirmPublic: true });
+    expect(sent(recorded)).toMatchObject({ hide_biometrics: false, avg_heart_rate_bpm: 142 });
+  });
+
+  it('a rejected edit restores the previous averages', async () => {
+    const { repo, rejectUpdates } = await setup();
+    const rec = await repo.createActivity(entry('public'), undefined, { confirmPublic: true });
+    rejectUpdates(true);
+    await expect(
+      repo.updateActivity(rec.meta.originalActionHash, { avgHeartRateBpm: 99 }, { confirmPublic: true }),
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    expect((await repo.listActivities())[0].entry.avgHeartRateBpm).toBe(142);
+  });
+
+  it('locked vault: nothing is published if averages cannot be kept, and edits leave them intact', async () => {
+    const { repo, recorded } = await setup();
+    const rec = await repo.createActivity(entry('public'), undefined, { confirmPublic: true });
+    const hash = rec.meta.originalActionHash;
+    await repo.enableVaultEncryption(PASS);
+    await repo.lockVault();
+    const before = recorded.filter((r) => /create_activity/.test(r.key)).length;
+    await expect(repo.createActivity(entry('public'), undefined, { confirmPublic: true })).rejects.toMatchObject({ code: 'VAULT_LOCKED' });
+    expect(recorded.filter((r) => /create_activity/.test(r.key))).toHaveLength(before);
+    await expect(
+      repo.updateActivity(hash, {}, { confirmPublic: true, shareBodyStats: true }),
+    ).rejects.toMatchObject({ code: 'VAULT_LOCKED' });
+    await repo.updateActivity(hash, { title: 'Renamed', avgHeartRateBpm: undefined }, { confirmPublic: true });
+    await repo.unlockVault(PASS);
+    expect((await repo.listActivities())[0].entry).toMatchObject({ title: 'Renamed', avgHeartRateBpm: 142 });
+  }, 60_000);
 });

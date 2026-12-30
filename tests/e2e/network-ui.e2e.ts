@@ -31,6 +31,7 @@ const CHROME = process.env.TM_CHROME ?? '/usr/bin/google-chrome';
 
 const MODE_KEY = 'trailmesh_backend_mode';
 const AGENT_KEY = 'trailmesh_runtime_agent';
+const TILE_HOST = 'tiles.openfreemap.org';
 
 const results: Array<{ name: string; ok: boolean; detail: string }> = [];
 function record(name: string, ok: boolean, detail = ''): void {
@@ -140,6 +141,29 @@ async function waitConnected(page: Page): Promise<{ agent: string; dna: string }
   return { agent, dna };
 }
 
+/** First connection of an identity: the setup guide covers the app until it is finished. */
+async function finishSetupGuide(page: Page, zone?: { lat: string; lng: string }): Promise<void> {
+  const guide = page.getByTestId('setup-guide');
+  await guide.waitFor({ timeout: 90_000 });
+  const next = page.getByTestId('setup-guide-next');
+  await next.click();
+  if (zone) {
+    await guide.getByRole('button', { name: 'Add Privacy Zone' }).click();
+    const save = guide.getByRole('button', { name: 'Save Privacy Zone' });
+    await save.click();
+    await page.getByRole('status').filter({ hasText: 'Set the zone to your own location first' }).waitFor({ timeout: 5_000 });
+    await guide.locator('#pz-lat').fill(zone.lat);
+    await guide.locator('#pz-lng').fill(zone.lng);
+    await save.click();
+    await guide.getByRole('button', { name: 'Next' }).waitFor({ timeout: 15_000 });
+  }
+  await next.click();
+  const warned = await page.getByTestId('setup-guide-no-zone-warning').count();
+  if (warned !== (zone ? 0 : 1)) throw new Error(`no-zone warning count ${warned} with zone=${Boolean(zone)}`);
+  await next.click();
+  await guide.waitFor({ state: 'detached', timeout: 5_000 });
+}
+
 async function cardFor(page: Page, title: string, scope: 'community' | 'mine' | 'following', secs: number) {
   const deadline = Date.now() + secs * 1000;
   for (;;) {
@@ -186,6 +210,18 @@ async function main(): Promise<number> {
     alice.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(`alice: ${m.text().slice(0, 160)}`); });
     await alice.goto(url);
     currentPage = alice;
+    await step('alice cannot reach the app before the setup guide; finishes it with a privacy zone', async () => {
+      await alice.getByTestId('setup-guide').waitFor({ timeout: 90_000 });
+      // Playwright still matches inert elements by role, so check that a real click cannot land.
+      const reached = await alice.getByRole('button', { name: /Log Activity/ }).first().click({ timeout: 2_000 })
+        .then(() => true, () => false);
+      if (reached) throw new Error('Log Activity is reachable while the setup guide is required');
+      await finishSetupGuide(alice, { lat: '51.5007', lng: '-0.1246' });
+      await alice.getByTestId('profile-form').waitFor({ timeout: 15_000 });
+      await alice.reload();
+      await alice.getByTestId('network-profile-missing').waitFor({ timeout: 90_000 });
+      if ((await alice.getByTestId('setup-guide').count()) !== 0) throw new Error('setup guide shown again after reload');
+    });
     let aliceKey = '';
     let dna = '';
     const connected = await step('alice connects in Network Mode; status panel shows real agent key + DNA hash', async () => {
@@ -233,6 +269,9 @@ async function main(): Promise<number> {
     bob.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(`bob: ${m.text().slice(0, 160)}`); });
     await bob.goto(url);
     currentPage = bob;
+    await step('bob finishes the setup guide without a zone and is warned', async () => {
+      await finishSetupGuide(bob);
+    });
     await step('bob connects with a different real agent key, same DNA', async () => {
       const r = await waitConnected(bob);
       if (!/^uhCAk/.test(r.agent) || r.agent === aliceKey) throw new Error('bob agent key missing or equal to alice');
@@ -309,6 +348,56 @@ async function main(): Promise<number> {
         }
       });
     }
+    const backupFile = path.join(OUT, 'alice-backup.json');
+    await step('alice exports a backup; bob (a different identity) restores it as private', async () => {
+      await gotoNav(alice, 'Data Vault');
+      const [download] = await Promise.all([
+        alice.waitForEvent('download', { timeout: 30_000 }),
+        alice.getByRole('button', { name: /Export Complete Vault/ }).first().click(),
+      ]);
+      await download.saveAs(backupFile);
+      const backup = JSON.parse(fs.readFileSync(backupFile, 'utf8'));
+      if (backup.profile?.entry?.displayName !== 'Alice E2E') throw new Error('profile missing from the export');
+      // The activity was logged by hand, so give the backup a raw track and a zone to restore.
+      const t0 = Date.now();
+      backup.activities[0].telemetry = {
+        status: 'included',
+        data: {
+          rawGpsTrack: Array.from({ length: 200 }, (_, i) => ({ lat: 47.3 + i * 1e-4, lng: 8.5, time: t0 + i * 1000, hr: 140 })),
+          privacyZoneApplied: false,
+        },
+      };
+      backup.privacyZones = [{
+        id: 'pz_e2e', label: 'Home', trueLat: 47.3, trueLng: 8.5, maskedCenterLat: 47.301, maskedCenterLng: 8.5,
+        radiusMetres: 300, enabled: true, createdAt: t0,
+      }];
+      fs.writeFileSync(backupFile, JSON.stringify(backup));
+
+      currentPage = bob;
+      const added = async (): Promise<string> => {
+        await gotoNav(bob, 'Data Vault');
+        await bob.getByRole('button', { name: 'Restore from Backup' }).click();
+        await bob.getByTestId('restore-file-input').setInputFiles(backupFile);
+        await bob.getByTestId('restore-preview').waitFor({ timeout: 30_000 });
+        return (await bob.getByTestId('restore-new-activities').textContent())?.trim() ?? '';
+      };
+      if ((await added()) !== '1') throw new Error('preview should offer 1 activity');
+      await bob.screenshot({ path: path.join(OUT, 'restore-preview.png') });
+      await bob.getByTestId('restore-confirm-button').click();
+      await bob.getByTestId('restore-finished').waitFor({ timeout: 60_000 });
+      await bob.getByRole('button', { name: 'Done' }).click();
+      // A reload reads everything back from the real conductor and the on-disk vault.
+      await bob.reload();
+      await waitConnected(bob);
+      await gotoNav(bob, 'Data Vault');
+      await bob.waitForFunction(
+        () => document.querySelector('[data-testid="vault-private-only"]')?.textContent?.trim() === '1' &&
+          document.querySelector('[data-testid="vault-raw-tracks"]')?.textContent?.trim() === '1' &&
+          document.querySelector('[data-testid="vault-public-activities"]')?.textContent?.trim() === '0',
+        undefined, { timeout: 60_000 });
+      if ((await added()) !== '0') throw new Error('a second restore should add nothing');
+      await bob.getByRole('button', { name: 'Cancel' }).click(); // Later steps use this page.
+    });
     const sealedTitle = `E2E followers ${Date.now().toString(36)}`;
     const waitFor = async (page: Page, what: string, check: () => Promise<boolean>, secs = 120): Promise<void> => {
       const deadline = Date.now() + secs * 1000;
@@ -391,6 +480,36 @@ async function main(): Promise<number> {
       await alice.getByTestId('remove-follower-confirm').click();
       await alice.getByText('Approved followers (0)').waitFor({ timeout: 60_000 });
     }, alice);
+    await step('bob asks again, alice approves him and then blocks him: he is no longer a follower', async () => {
+      await gotoNav(bob, 'Explore');
+      const button = aliceRow().getByTestId('follow-button');
+      await button.click();
+      await bob.waitForFunction(
+        () => ![...document.querySelectorAll('[data-testid="explore-profile"]')].some((row) =>
+          row.textContent?.includes('Alice E2E') && /Requested|Following/.test(row.textContent)),
+        undefined, { timeout: 60_000 });
+      await button.click();
+      // Bob still holds the older key, so his own app shows "Following" and not "Requested".
+      await aliceRow().getByText('Following').waitFor({ timeout: 60_000 });
+      currentPage = alice;
+      await waitFor(alice, 'bob\'s second request', async () => {
+        await openSettings(alice);
+        await alice.waitForTimeout(2_000);
+        return (await alice.getByTestId('follow-request').filter({ hasText: 'Bob E2E' }).count()) === 1;
+      });
+      await alice.getByTestId('follow-request').getByRole('button', { name: 'Approve' }).click();
+      await alice.getByTestId('approved-follower').filter({ hasText: 'Bob E2E' }).waitFor({ timeout: 60_000 });
+      await gotoNav(alice, 'Explore');
+      const row = alice.getByTestId('explore-profile').filter({ hasText: 'Bob E2E' });
+      await row.getByTestId('athlete-actions').click();
+      await alice.getByTestId('athlete-block').click();
+      await shot(alice, 'block-dialog');
+      await alice.getByTestId('block-athlete-confirm').click();
+      await alice.getByTestId('block-athlete-dialog').waitFor({ state: 'detached', timeout: 60_000 });
+      await openSettings(alice);
+      await alice.getByText('Approved followers (0)').waitFor({ timeout: 60_000 });
+      await alice.getByTestId('hidden-athlete').filter({ hasText: 'Bob E2E' }).waitFor({ timeout: 30_000 });
+    }, bob);
     await aliceCtx.close();
     await bobCtx.close();
 
@@ -399,6 +518,10 @@ async function main(): Promise<number> {
     const demoCtx = await newCtx(browser, 'local_demo', 'alice');
     const demo = await demoCtx.newPage();
     demo.on('pageerror', (e) => consoleErrors.push(`demo pageerror: ${e.message.slice(0, 160)}`));
+    const tileRequests: string[] = [];
+    let mapWorkerFailed = false;
+    demo.on('console', (m) => { if (m.text().includes('Worker failed to load')) mapWorkerFailed = true; });
+    demo.on('request', (r) => { if (new URL(r.url()).hostname === TILE_HOST) tileRequests.push(r.url()); });
     await demo.goto(url);
     currentPage = demo;
     await step('S14 Local Demo: demo feed renders seeded cards', async () => {
@@ -412,6 +535,37 @@ async function main(): Promise<number> {
       const n = await demo.getByTestId('network-connection-state').count();
       if (n !== 0) throw new Error('network status panel rendered in Local Demo Mode');
     });
+    await step('M1 online maps: map server contacted only after opt-in, and not after opt-out', async () => {
+      const openZonePicker = async (): Promise<void> => {
+        await openSettings(demo);
+        await demo.getByRole('button', { name: 'Add Privacy Zone' }).click();
+        await demo.locator('[aria-label="Interactive Privacy Zone centre picker map"] canvas').waitFor({ timeout: 15_000 });
+        await demo.waitForTimeout(3_000);
+      };
+      const openRoute = async (): Promise<void> => {
+        await gotoNav(demo, 'Home');
+        await demo.getByTestId('feed-card').first().getByRole('heading').first().click();
+        await demo.getByTestId('activity-maplibre-map').first().locator('canvas').waitFor({ timeout: 15_000 });
+        await demo.waitForTimeout(3_000);
+      };
+      await openZonePicker();
+      await openRoute();
+      await demo.getByRole('button', { name: 'Show online map' }).click();
+      if (tileRequests.length) throw new Error(`${tileRequests.length} map requests before opt-in`);
+      if (mapWorkerFailed) throw new Error('MapLibre worker did not load, so routes are not drawn');
+      await demo.getByRole('button', { name: 'Turn on online maps' }).click();
+      await demo.waitForTimeout(3_000);
+      const afterOptIn = tileRequests.length;
+      if (afterOptIn === 0) throw new Error('no map requests after opt-in');
+      await openSettings(demo);
+      await demo.getByTestId('settings-online-maps-toggle').click();
+      tileRequests.length = 0;
+      await demo.reload();
+      await openZonePicker();
+      await openRoute();
+      if (tileRequests.length) throw new Error(`${tileRequests.length} map requests after opt-out`);
+      return `0 before, ${afterOptIn} after opt-in, 0 after opt-out`;
+    });
     await step('S15 Local Demo: training page renders', async () => {
       await gotoNav(demo, 'Training');
       await demo.getByRole('heading').first().waitFor({ timeout: 15_000 });
@@ -421,6 +575,9 @@ async function main(): Promise<number> {
       await gotoNav(demo, 'Data Vault');
       await demo.getByTestId('vault-total-activities').waitFor({ timeout: 15_000 });
       return `total activities: ${(await demo.getByTestId('vault-total-activities').textContent())?.trim()}`;
+    });
+    await step('Local Demo: no setup guide', async () => {
+      if ((await demo.getByTestId('setup-guide').count()) !== 0) throw new Error('setup guide shown in Local Demo Mode');
     });
     await step('S15 Local Demo: import modal opens', async () => {
       await demo.getByRole('button', { name: /Import Activity/ }).first().click();

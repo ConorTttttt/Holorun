@@ -6,6 +6,7 @@ import {
   Eye,
   FileDown,
   HardDrive,
+  History,
   KeyRound,
   Lock,
   LockOpen,
@@ -38,10 +39,12 @@ import { useApp } from '../repositories/AppContext';
 import { getEntrySyncStatus } from '../components/syncStatus';
 import { useRequestGuard } from '../components/useRequestGuard';
 import { PublishConfirmDialog, type VisibilityDialogKind } from '../components/PublishConfirmDialog';
-import { requiredVisibilityDialog, restrictedOutcome, wasPublishedPublicly } from '../components/visibilityDialog';
+import { sharesBodyStatsAlready } from '../privacy/bodyStats';
+import { requiredVisibilityDialog, restrictedOutcome, showsContent, wasPublishedPublicly } from '../components/visibilityDialog';
 import { userSafeMessage } from '../holochain/errors';
 import { HolochainDisconnectedState } from '../components/HolochainDisconnectedState';
 import { PrivacyZonesManager } from '../components/PrivacyZonesManager';
+import { RestoreBackupDialog } from '../components/RestoreBackupDialog';
 import { RoutePolylineSvg } from '../components/RoutePolylineSvg';
 import { SportIcon } from '../components/SportIcon';
 
@@ -92,6 +95,7 @@ export function DataVaultPage() {
     networkStatus,
     unit,
     dataVersion,
+    setupGuide,
     navigate,
     openActivityDetail,
     openImportModal,
@@ -124,6 +128,7 @@ export function DataVaultPage() {
     kind: VisibilityDialogKind;
   } | null>(null);
   const [visibilityBusy, setVisibilityBusy] = useState(false);
+  const [restoreOpen, setRestoreOpen] = useState(false);
   const beginRequest = useRequestGuard();
   const isNetwork = backendMode === 'holochain_network';
 
@@ -218,6 +223,7 @@ export function DataVaultPage() {
     record: HolochainRecord<ActivityEntry>,
     nextVis: ActivityVisibility,
     confirmed = false,
+    shareBodyStats?: boolean,
   ) => {
     const wasShared = isNetwork
       ? record.entry.sharingStatus === 'published'
@@ -234,6 +240,7 @@ export function DataVaultPage() {
         {
           confirmPublic: nextVis === 'public' && confirmed,
           confirmFollowers: nextVis === 'followers' && confirmed,
+          shareBodyStats,
         },
       );
       if (isNetwork && (nextVis === 'followers' || nextVis === 'club')) {
@@ -256,11 +263,16 @@ export function DataVaultPage() {
     }
   };
 
-  const confirmPendingVisibility = async () => {
+  const confirmPendingVisibility = async (shareBodyStats: boolean) => {
     if (!pendingVisibility) return;
     setVisibilityBusy(true);
     try {
-      await handleVisibilityChange(pendingVisibility.record, pendingVisibility.nextVis, true);
+      await handleVisibilityChange(
+        pendingVisibility.record,
+        pendingVisibility.nextVis,
+        true,
+        showsContent(pendingVisibility.kind) ? shareBodyStats : undefined,
+      );
     } finally {
       setVisibilityBusy(false);
       setPendingVisibility(null);
@@ -332,7 +344,11 @@ export function DataVaultPage() {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      showToast('Complete Personal Data Vault exported as JSON.');
+      showToast(
+        summary && !summary.vaultUnlocked
+          ? 'Incomplete backup: your vault is locked, so your GPS routes are not in it. Unlock it and export again.'
+          : 'Complete Personal Data Vault exported as JSON.',
+      );
     } catch (err) {
       showToast(userSafeMessage(err, 'Unable to export Data Vault.'));
     }
@@ -349,13 +365,21 @@ export function DataVaultPage() {
 
   return (
     <div className="space-y-6">
+      {restoreOpen && <RestoreBackupDialog onClose={() => setRestoreOpen(false)} />}
       <PublishConfirmDialog
         open={pendingVisibility !== null}
         kind={pendingVisibility?.kind ?? 'publish'}
         entry={pendingVisibility ? { ...pendingVisibility.record.entry, visibility: pendingVisibility.nextVis } : null}
         busy={visibilityBusy}
         wasPublished={wasPublishedPublicly(pendingVisibility?.record.entry ?? null)}
-        onConfirm={() => void confirmPendingVisibility()}
+        initialShareBodyStats={
+          pendingVisibility !== null &&
+          sharesBodyStatsAlready(pendingVisibility.record.entry, {
+            ...pendingVisibility.record.entry,
+            visibility: pendingVisibility.nextVis,
+          })
+        }
+        onConfirm={(shareBodyStats) => void confirmPendingVisibility(shareBodyStats)}
         onCancel={() => setPendingVisibility(null)}
       />
       {loadError && (
@@ -386,7 +410,7 @@ export function DataVaultPage() {
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#FF6B35] hover:bg-[#FF7E4F] px-3.5 py-2 text-xs font-semibold text-[#0B1015] transition-colors cursor-pointer"
             >
               <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-              Import .GPX / .FIT
+              Import .GPX / .FIT / .TCX
             </button>
             <button
               type="button"
@@ -395,6 +419,14 @@ export function DataVaultPage() {
             >
               <Download className="h-3.5 w-3.5 text-[#2DD4BF]" aria-hidden="true" />
               Export Complete Vault (JSON)
+            </button>
+            <button
+              type="button"
+              onClick={() => setRestoreOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5E1] dark:border-[#25313D] bg-[#F8FAFC] dark:bg-[#0B1015] hover:border-[#2DD4BF] px-3.5 py-2 text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] transition-colors cursor-pointer"
+            >
+              <History className="h-3.5 w-3.5 text-[#2DD4BF]" aria-hidden="true" />
+              Restore from Backup
             </button>
           </div>
         </div>
@@ -856,7 +888,7 @@ export function DataVaultPage() {
       </section>
 
       {/* Randomised Privacy Zones Manager */}
-      <PrivacyZonesManager />
+      {setupGuide === 'closed' && <PrivacyZonesManager />}
 
       {/* Collapsed-by-default Advanced Data Inspector */}
       <details

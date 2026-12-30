@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Globe, Loader2, Lock, Users } from 'lucide-react';
 import type { ActivityEntry, PrivateActivityData } from '../domain/types';
 import { userSafeMessage } from '../holochain/errors';
 import type { PublicationPreview } from '../repositories/HolochainFitnessRepository';
+import { pickBodyStats } from '../privacy/bodyStats';
 import { useApp } from '../repositories/AppContext';
 
 export type VisibilityDialogKind = 'publish' | 'share' | 'unpublish' | 'unshare';
@@ -23,7 +24,10 @@ interface PublishConfirmDialogProps {
   busy?: boolean;
   /** The activity being changed is public now ('share' then also withdraws it). */
   wasPublished?: boolean;
-  onConfirm: () => void;
+  /** True only when the same audience already sees its body stats. */
+  initialShareBodyStats?: boolean;
+  /** Receives the athlete's choice about sharing body stats. */
+  onConfirm: (shareBodyStats: boolean) => void;
   onCancel: () => void;
 }
 
@@ -40,6 +44,7 @@ export function PublishConfirmDialog({
   privateData,
   busy = false,
   wasPublished = false,
+  initialShareBodyStats = false,
   onConfirm,
   onCancel,
 }: PublishConfirmDialogProps) {
@@ -49,10 +54,16 @@ export function PublishConfirmDialog({
   const [preview, setPreview] = useState<PublicationPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // Hidden unless the athlete ticks the box; reset every time the dialog opens.
+  const [shareBodyStats, setShareBodyStats] = useState(false);
+  useEffect(() => {
+    if (open) setShareBodyStats(initialShareBodyStats);
+  }, [open, initialShareBodyStats]);
+  const previewEntry = entry ? { ...entry, hideBiometrics: !shareBodyStats } : null;
   // Callers often pass a freshly merged object each render: key the preview on content.
-  const entryKey = useMemo(() => (entry ? JSON.stringify(entry) : ''), [entry]);
-  const entryRef = useRef(entry);
-  entryRef.current = entry;
+  const entryKey = previewEntry ? JSON.stringify(previewEntry) : '';
+  const entryRef = useRef(previewEntry);
+  entryRef.current = previewEntry;
 
   useEffect(() => {
     const entry = entryRef.current;
@@ -92,6 +103,8 @@ export function PublishConfirmDialog({
     s && (s.avgHeartRateBpm !== null || s.avgPowerWatts !== null || s.avgCadenceRpm !== null),
   );
 
+  const hasBodyStats = pickBodyStats(entry) !== null;
+
   return (
     <div
       className="fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-4"
@@ -128,6 +141,26 @@ export function PublishConfirmDialog({
                 ? 'A sanitised summary becomes a public entry on the TrailMesh network. Any peer can read and keep a copy. Raw GPS, per-sample sensor data and original files are never published.'
                 : 'An encrypted copy of a sanitised summary goes on the network. Only followers you approve can open it, including people you approve later. Others can tell that you shared something and when, but not what. Raw GPS, per-sample sensor data and original files are never sent.'}
             </p>
+            {hasBodyStats && (
+              <label className="flex items-start gap-3 rounded-xl border border-[#E2E8F0] dark:border-[#25313D] bg-[#F8FAFC] dark:bg-[#0B1015] px-3 py-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  data-testid="publish-share-body-stats"
+                  checked={shareBodyStats}
+                  disabled={busy}
+                  onChange={(ev) => setShareBodyStats(ev.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded accent-[#FF6B35] shrink-0"
+                />
+                <span>
+                  <span className="block text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+                    Share average heart rate, power and cadence
+                  </span>
+                  <span className="block text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                    Hidden unless you tick this. You can still see them on this device.
+                  </span>
+                </span>
+              </label>
+            )}
             {loading ? (
               <div className="flex items-center gap-2 text-xs text-[#64748B]">
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Preparing preview…
@@ -160,7 +193,7 @@ export function PublishConfirmDialog({
                 <li className="flex justify-between gap-3 px-3 py-2">
                   <span>Heart rate / power / cadence averages</span>
                   <span className="font-medium" data-testid="publish-preview-biometrics">
-                    {biometricsIncluded ? 'Included' : 'Not included'}
+                    {biometricsIncluded ? 'Included' : hasBodyStats ? 'Hidden' : 'Not included'}
                   </span>
                 </li>
                 <li className="flex justify-between gap-3 px-3 py-2">
@@ -217,7 +250,7 @@ export function PublishConfirmDialog({
           <button
             type="button"
             data-testid={`${kind}-confirm-button`}
-            onClick={onConfirm}
+            onClick={() => onConfirm(shareBodyStats)}
             disabled={busy || (showsContent && (loading || !preview))}
             className="rounded-xl bg-[#FF6B35] hover:bg-[#FF7E4F] disabled:opacity-50 px-4 py-2 text-sm font-semibold text-[#0B1015] cursor-pointer"
           >

@@ -34,6 +34,8 @@ class Fake {
   access: Array<{ owner: Uint8Array; approved: boolean }> = [];
   other = { enabled: false, private_profile: false };
   otherViews: WireSealedView[] = [];
+  followers: Uint8Array[] = [];
+  requests: Array<{ request: Uint8Array; requester: Uint8Array; requested_at: number }> = [];
   private n = 10;
 
   constructor(readonly me: Uint8Array, readonly them: Uint8Array) {}
@@ -128,6 +130,13 @@ class Fake {
         return this.access;
       case 'sharing.collect_keys':
         return 0;
+      case 'sharing.list_requests':
+        return this.requests;
+      case 'sharing.list_followers':
+        return this.followers;
+      case 'sharing.remove_follower':
+        this.followers = this.followers.filter((f) => key(f) !== key(p));
+        return null;
       case 'sharing.request_access':
         this.access.push({ owner: p, approved: false });
         return fakeActionHash(this.n++);
@@ -359,4 +368,40 @@ describe('following', () => {
     fake.otherViews = [];
     expect(await repo.getActivity(hash)).toBeNull();
   });
+});
+
+describe('body stats in what followers receive', () => {
+  const withStats = (visibility: ActivityEntry['visibility']) => ({ ...entry(visibility), avgHeartRateBpm: 142 });
+  const sealedSummary = () => {
+    const [copy] = [...fake.sealed.values()];
+    return decodeSealedActivity(copy.body)!;
+  };
+
+  it('are left out unless chosen, and the owner still sees them', async () => {
+    fake.enabled = true;
+    const saved = await repo.createActivity(withStats('followers'), undefined, { confirmFollowers: true });
+    expect(saved.entry.sharingStatus).toBe('shared_followers');
+    expect(sealedSummary()).toMatchObject({ hide_biometrics: true, avg_heart_rate_bpm: null });
+    expect(saved.entry.avgHeartRateBpm).toBe(142);
+    expect((await repo.getActivity(saved.meta.originalActionHash))?.record.entry.avgHeartRateBpm).toBe(142);
+  });
+
+  it('sharing them with followers is not consent to publish them', async () => {
+    fake.enabled = true;
+    const saved = await repo.createActivity(withStats('followers'), undefined, { confirmFollowers: true, shareBodyStats: true });
+    expect(sealedSummary().avg_heart_rate_bpm).toBe(142);
+    const hash = saved.meta.originalActionHash;
+    await repo.updateActivity(hash, { title: 'Renamed' }, { confirmFollowers: true });
+    expect(sealedSummary()).toMatchObject({ title: 'Renamed', avg_heart_rate_bpm: 142 });
+    await repo.updateActivity(hash, { visibility: 'public' }, { confirmPublic: true });
+    const update = fake.calls.filter((c) => c.key === 'activities.update_activity').at(-1)!.payload as WireUpdateActivityInput;
+    expect(update.summary).toMatchObject({ hide_biometrics: true, avg_heart_rate_bpm: null });
+  });
+});
+
+it('a backup of a private profile holds the full profile, not just the public name', async () => {
+  await repo.setPrivateProfile(true);
+  expect(fake.profile.bio).toBe('');
+  const backup = JSON.parse(await repo.exportLocalActivitiesJson());
+  expect(backup.profile.entry.bio).toBe('SECRET-BIO');
 });

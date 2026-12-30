@@ -76,6 +76,11 @@ const FORBIDDEN_KEYS = new Set<string>([
   'maskedcenter',
   'privacyzone',
   'privacyzones',
+  // On-device training settings
+  'trainingsettings',
+  'maxheartratebpm',
+  'restingheartratebpm',
+  'thresholdpowerwatts',
   // Vault secrets / crypto material
   'passphrase',
   'password',

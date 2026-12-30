@@ -7,14 +7,17 @@ import type {
   BackendMode,
   DemoHubMetadata,
   FollowerSharingStatus,
+  HiddenAthlete,
   HolochainRecord,
   NetworkErrorCode,
   NetworkStatus,
   RuntimeConnectionState,
   UnitPreference,
 } from '../domain/types';
+import { agentNeedingSetupGuide, markSetupGuideFinished } from '../domain/setupGuide';
 import { isTrailMeshNetworkError, userSafeMessage } from '../holochain/errors';
 import { fetchRuntimeAgents, isValidAgentLabel } from '../holochain/session';
+import { ONLINE_MAPS_STORAGE_KEY, readOnlineMapsConsent } from '../components/basemap';
 import type { FitnessRepository } from './FitnessRepository';
 import { HolochainFitnessRepository } from './HolochainFitnessRepository';
 import { LocalFitnessRepository } from './LocalFitnessRepository';
@@ -49,6 +52,13 @@ interface AppContextValue {
   networkProfileMissing: boolean;
   /** Network Mode: this athlete's private-sharing settings; null while unknown or in demo mode. */
   followerSharing: FollowerSharingStatus | null;
+  /**
+   * First-time setup guide. 'required': this network identity has not finished it, so it covers
+   * the app until it is finished; 'review': reopened from Settings; 'closed' otherwise.
+   */
+  setupGuide: 'closed' | 'required' | 'review';
+  openSetupGuide: () => void;
+  finishSetupGuide: () => void;
   runtimeAgents: string[];
   selectedRuntimeAgent: string;
   setSelectedRuntimeAgent: (label: string) => void;
@@ -62,6 +72,9 @@ interface AppContextValue {
 
   theme: ThemeMode;
   toggleTheme: () => void;
+  /** Opt-in for map images from the online tile server; off by default (finding M1). */
+  onlineMaps: boolean;
+  setOnlineMaps: (enabled: boolean) => void;
   unit: UnitPreference;
   toggleUnit: () => Promise<void>;
   developerMode: boolean;
@@ -84,6 +97,17 @@ interface AppContextValue {
   importModalOpen: boolean;
   openImportModal: () => void;
   closeImportModal: () => void;
+
+  /** Athletes muted or blocked on this device, keyed by agent. */
+  hiddenByAgent: ReadonlyMap<string, HiddenAthlete>;
+  muteAthlete: (agent: AgentPubKeyB64, name: string) => Promise<void>;
+  /** Removes a mute or a block. */
+  unhideAthlete: (agent: AgentPubKeyB64, name: string) => Promise<void>;
+  /** The athlete waiting in the block confirmation dialog. */
+  blockTarget: { agent: AgentPubKeyB64; name: string } | null;
+  requestBlockAthlete: (agent: AgentPubKeyB64, name: string) => void;
+  cancelBlockAthlete: () => void;
+  confirmBlockAthlete: () => Promise<void>;
 
   toastMessage: string | null;
   showToast: (message: string) => void;
@@ -129,6 +153,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return window.localStorage.getItem(DEV_MODE_STORAGE_KEY) === 'true';
   });
 
+  const [onlineMaps, setOnlineMapsState] = useState<boolean>(() =>
+    readOnlineMapsConsent(window.localStorage),
+  );
+
   const [unitFallback, setUnitFallback] = useState<UnitPreference>('metric');
   const [networkStatus, setNetworkStatus] = useState<NetworkStatus | null>(null);
   const [currentAgent, setCurrentAgent] = useState<AgentPubKeyB64 | null>(null);
@@ -149,7 +177,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     null,
   );
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [hiddenByAgent, setHiddenByAgent] = useState<ReadonlyMap<string, HiddenAthlete>>(new Map());
+  const [blockTarget, setBlockTarget] = useState<AppContextValue['blockTarget']>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [setupGuideReview, setSetupGuideReview] = useState(false);
+  /** Covers this session when the browser refuses to store that the guide was finished. */
+  const [setupGuideFinishedFor, setSetupGuideFinishedFor] = useState<string | null>(null);
 
   const repository: FitnessRepository =
     backendMode === 'local_demo' ? localRepoSingleton : holochainRepoSingleton;
@@ -329,6 +362,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
+  const setOnlineMaps = useCallback((enabled: boolean) => {
+    window.localStorage.setItem(ONLINE_MAPS_STORAGE_KEY, enabled ? 'true' : 'false');
+    setOnlineMapsState(enabled);
+  }, []);
+
   const setDeveloperMode = useCallback((enabled: boolean) => {
     window.localStorage.setItem(DEV_MODE_STORAGE_KEY, enabled ? 'true' : 'false');
     setDeveloperModeState(enabled);
@@ -387,6 +425,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setImportModalOpen(false);
   }, []);
 
+  // Uses the connection status, not `currentAgent`: that stays null if the profile fails to load,
+  // and publishing would still be possible.
+  const pendingSetupAgent = agentNeedingSetupGuide(backendMode, networkStatus, window.localStorage);
+  const setupGuideAgent = pendingSetupAgent === setupGuideFinishedFor ? null : pendingSetupAgent;
+  const setupGuide = setupGuideAgent ? 'required' : setupGuideReview ? 'review' : 'closed';
+
+  const openSetupGuide = useCallback(() => setSetupGuideReview(true), []);
+
+  const finishSetupGuide = useCallback(() => {
+    if (setupGuideAgent) {
+      markSetupGuideFinished(window.localStorage, setupGuideAgent);
+      setSetupGuideFinishedFor(setupGuideAgent);
+    }
+    setSetupGuideReview(false);
+  }, [setupGuideAgent]);
+
   const conductorUrl = networkStatus?.appWebsocketUrl ?? SESSION_ENDPOINT_LABEL;
   const effectiveConnectionState: RuntimeConnectionState =
     backendMode === 'local_demo' ? 'connected' : connectionState;
@@ -398,6 +452,79 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     currentAgent !== null &&
     currentProfile === null &&
     !isBootstrapping;
+
+  useEffect(() => {
+    if (!isRepositoryReady) {
+      setHiddenByAgent(new Map());
+      setBlockTarget(null);
+      return;
+    }
+    let cancelled = false;
+    repository
+      .listHiddenAthletes()
+      .then((list) => {
+        if (!cancelled) setHiddenByAgent(new Map(list.map((a) => [a.agent, a])));
+      })
+      .catch(() => {
+        // Feeds read the same list and report the failure instead of showing hidden athletes.
+        if (!cancelled) setHiddenByAgent(new Map());
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [repository, isRepositoryReady, currentAgent, dataVersion]);
+
+  const muteAthlete = useCallback(
+    async (agent: AgentPubKeyB64, name: string) => {
+      try {
+        await repository.setAthleteHidden(agent, 'muted', name);
+        showToast(`Muted ${name}. You can undo this in Settings.`);
+      } catch (err) {
+        showToast(userSafeMessage(err, `Unable to mute ${name}.`));
+      }
+    },
+    [repository, showToast],
+  );
+
+  const unhideAthlete = useCallback(
+    async (agent: AgentPubKeyB64, name: string) => {
+      const wasBlocked = hiddenByAgent.get(agent)?.level === 'blocked';
+      try {
+        await repository.setAthleteHidden(agent, null);
+        showToast(
+          wasBlocked ? `Unblocked ${name}. Follow them again if you want to.` : `Unmuted ${name}.`,
+        );
+      } catch (err) {
+        showToast(userSafeMessage(err, `Unable to update ${name}.`));
+      }
+    },
+    [hiddenByAgent, repository, showToast],
+  );
+
+  const requestBlockAthlete = useCallback((agent: AgentPubKeyB64, name: string) => {
+    setBlockTarget({ agent, name });
+  }, []);
+  const cancelBlockAthlete = useCallback(() => setBlockTarget(null), []);
+
+  const confirmBlockAthlete = useCallback(async () => {
+    if (!blockTarget) return;
+    const { agent, name } = blockTarget;
+    try {
+      // Hide first: the block must hold even when the network cannot take the unfollow.
+      await repository.setAthleteHidden(agent, 'blocked', name);
+    } catch (err) {
+      showToast(userSafeMessage(err, `Unable to block ${name}.`));
+      return;
+    }
+    setBlockTarget(null);
+    try {
+      const following = await repository.listFollowing(await repository.getCurrentAgent());
+      if (following.includes(agent)) await repository.toggleFollow(agent);
+      showToast(`Blocked ${name}. You can undo this in Settings.`);
+    } catch {
+      showToast(`Blocked ${name}, but you may still follow them. To retry, unblock and block again.`);
+    }
+  }, [blockTarget, repository, showToast]);
 
   const value = useMemo<AppContextValue>(
     () => ({
@@ -413,6 +540,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       isRepositoryReady,
       networkProfileMissing,
       followerSharing,
+      setupGuide,
+      openSetupGuide,
+      finishSetupGuide,
       runtimeAgents,
       selectedRuntimeAgent,
       setSelectedRuntimeAgent,
@@ -425,6 +555,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       bootstrapError,
       theme,
       toggleTheme,
+      onlineMaps,
+      setOnlineMaps,
       unit,
       toggleUnit,
       developerMode,
@@ -443,6 +575,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       importModalOpen,
       openImportModal,
       closeImportModal,
+      hiddenByAgent,
+      muteAthlete,
+      unhideAthlete,
+      blockTarget,
+      requestBlockAthlete,
+      cancelBlockAthlete,
+      confirmBlockAthlete,
       toastMessage,
       showToast,
       refreshContext: loadRepositoryContext,
@@ -458,6 +597,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       isRepositoryReady,
       networkProfileMissing,
       followerSharing,
+      setupGuide,
+      openSetupGuide,
+      finishSetupGuide,
       runtimeAgents,
       selectedRuntimeAgent,
       setSelectedRuntimeAgent,
@@ -470,6 +612,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       bootstrapError,
       theme,
       toggleTheme,
+      onlineMaps,
+      setOnlineMaps,
       unit,
       toggleUnit,
       developerMode,
@@ -487,6 +631,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       importModalOpen,
       openImportModal,
       closeImportModal,
+      hiddenByAgent,
+      muteAthlete,
+      unhideAthlete,
+      blockTarget,
+      requestBlockAthlete,
+      cancelBlockAthlete,
+      confirmBlockAthlete,
       toastMessage,
       showToast,
       loadRepositoryContext,

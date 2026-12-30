@@ -34,3 +34,8 @@ export function restrictedOutcome(saved: Pick<ActivityEntry, 'visibility' | 'sha
   if (saved.visibility === 'club') return 'Club sharing is not available yet. Saved as a private activity.';
   return 'Not shared with anyone. Saved as a private activity.';
 }
+
+/** The dialog shows what will be sent, so the athlete's choices in it apply to the save. */
+export function showsContent(kind: VisibilityDialogKind): boolean {
+  return kind === 'publish' || kind === 'share';
+}
