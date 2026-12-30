@@ -3,6 +3,7 @@
 #
 #   1. build zomes + pack DNA/hApp           (scripts/build-zomes.sh, scripts/pack.sh)
 #   2. build the test-only probe coordinator  (tests/sweettest/probe_zome -> target/qa-probe)
+#      and the private-sharing prototype     (dnas/sharing -> target/qa-sharing)
 #   3. Sweettest (in-process SweetConductors) (cargo test -p trailmesh_sweettest)
 #   4. real-process multi-agent tests         (3 holochain processes + loopback bootstrap/relay)
 #   5. optional browser e2e                   (TM_TEST_E2E=1; needs a Playwright library + Chrome)
@@ -48,6 +49,13 @@ build_probe() {
     CARGO_TARGET_DIR="$ROOT/target/qa-probe" cargo build --release --target wasm32-unknown-unknown )
 }
 
+# Private-sharing prototype (dnas/sharing) with its test-only `probe` calls. Kept out of
+# target/wasm32-unknown-unknown so a probe build is never packed by accident.
+build_sharing() {
+  CARGO_TARGET_DIR="$ROOT/target/qa-sharing" cargo build --release --locked \
+    --target wasm32-unknown-unknown -p sharing_integrity -p sharing --features sharing/probe
+}
+
 run_sweettest() {
   local -a sel=()
   if [[ -n "${TM_SWEETTEST_FILTER:-}" ]]; then sel=(--test "$TM_SWEETTEST_FILTER"); fi
@@ -56,6 +64,7 @@ run_sweettest() {
   CARGO_TARGET_DIR="$ROOT/target/sweettest" \
   CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=0 \
   TM_DNA_PATH="$ROOT/workdir/trailmesh.dna" \
+  TM_SHARING_WASM_DIR="$ROOT/target/qa-sharing/wasm32-unknown-unknown/release" \
   TM_QA_PROBE_WASM="$ROOT/target/qa-probe/wasm32-unknown-unknown/release/tm_qa_probe.wasm" \
     cargo test --no-fail-fast -p trailmesh_sweettest "${sel[@]}" -- --test-threads=1 --nocapture
 }
@@ -72,6 +81,7 @@ if [[ "${TM_SKIP_BUILD:-0}" != "1" ]]; then
   stage "build zomes" bash scripts/build-zomes.sh
   stage "pack DNA + hApp" bash scripts/pack.sh
   stage "build QA probe coordinator" build_probe
+  stage "build sharing prototype zomes" build_sharing
 fi
 stage "Sweettest (in-process conductors)" run_sweettest
 stage "real-process multi-agent (3 holochain processes)" run_multi_agent

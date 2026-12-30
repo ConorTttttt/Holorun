@@ -6825,6 +6825,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharing"
+version = "0.1.0"
+dependencies = [
+ "hdk",
+ "holochain_serialized_bytes",
+ "serde",
+ "serde_bytes",
+ "sha2 0.10.9",
+ "sharing_integrity",
+]
+
+[[package]]
+name = "sharing_integrity"
+version = "0.1.0"
+dependencies = [
+ "hdi",
+ "holochain_serialized_bytes",
+ "serde",
+ "serde_bytes",
+]
+
+[[package]]
 name = "shlex"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7920,6 +7942,7 @@ dependencies = [
  "holochain",
  "holochain_trace",
  "serde",
+ "serde_bytes",
  "tokio",
  "trailmesh_api",
  "trailmesh_integrity",
