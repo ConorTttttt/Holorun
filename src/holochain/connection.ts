@@ -31,7 +31,12 @@ import {
   type ZomeOutput,
 } from './contract';
 import { TrailMeshNetworkError, isConnectionFailure, toNetworkError } from './errors';
-import { requestNativeRuntimeSession, requestRuntimeSession, type RuntimeSession } from './session';
+import {
+  NATIVE_SESSION_TIMEOUT_MS,
+  requestNativeRuntimeSession,
+  requestRuntimeSession,
+  type RuntimeSession,
+} from './session';
 import { isNativeApp, signNativeZomeCall } from '../mobile/native';
 import { assertSafeOutgoingPayload } from '../privacy/outgoingGuard';
 
@@ -280,10 +285,12 @@ export class HolochainConnection {
       // Security review L5: the probe goes through the same outgoing-payload guard as every
       // other zome call (a guard failure is a hard failure, not mapped to a network code).
       assertSafeOutgoingPayload('profiles.get_my_profile', null);
+      // In the mobile app the first call ever compiles the zomes, which can take a minute on a phone.
+      const probeTimeout = native ? NATIVE_SESSION_TIMEOUT_MS : CONNECT_TIMEOUT_MS;
       try {
         await withTimeout(
-          ws.callZome({ cell_id: session.cellId, zome_name: 'profiles', fn_name: 'get_my_profile', payload: null }, ZOME_CALL_TIMEOUT_MS),
-          CONNECT_TIMEOUT_MS,
+          ws.callZome({ cell_id: session.cellId, zome_name: 'profiles', fn_name: 'get_my_profile', payload: null }, probeTimeout),
+          probeTimeout,
         );
       } catch (probeErr) {
         const e = toNetworkError(probeErr);
