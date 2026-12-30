@@ -826,7 +826,7 @@ async fn s3b_class_change(net: &Net) -> R<()> {
 }
 
 // --------------------------------------------------------------- clubs ----
-async fn clubs(net: &Net) -> R<()> {
+async fn clubs(net: &Net) -> R<ActionHash> {
     let club: ClubRecord = net
         .call(
             A,
@@ -911,6 +911,103 @@ async fn clubs(net: &Net) -> R<()> {
         .await,
         &["NOT_AUTHOR", "TM_ERR", "TM_INVALID"],
     )?;
+    Ok(ch)
+}
+
+async fn club_members(net: &Net, who: usize, club: &ActionHash) -> R<HashSet<AgentPubKey>> {
+    net.call::<_, Vec<AgentPubKey>>(who, "clubs", "list_club_members", club.clone())
+        .await
+        .map(|v| v.into_iter().collect())
+}
+
+async fn club_feed_authors(net: &Net, who: usize, club: &ActionHash) -> R<HashSet<AgentPubKey>> {
+    net.call::<_, Vec<ActivityRecord>>(
+        who,
+        "clubs",
+        "get_club_feed",
+        ClubFeedInput {
+            club_hash: club.clone(),
+            limit: 100,
+        },
+    )
+    .await
+    .map(|v| v.into_iter().map(|r| r.meta.author).collect())
+}
+
+/// Bob leaves the club from `clubs`, and rejoins. Everyone else must see both changes.
+async fn club_leave(net: &Net, club: &ActionHash) -> R<()> {
+    let both: HashSet<AgentPubKey> = [net.agent(A), net.agent(B)].into_iter().collect();
+    let only_alice: HashSet<AgentPubKey> = [net.agent(A)].into_iter().collect();
+    create(net, B, "Club ride by Bob", ActivityVisibility::Public).await?;
+    // Without this, "Bob's activities are gone" below could pass because they never arrived.
+    for who in [A, C] {
+        eventually!(
+            format!("{} sees both members in the club feed", net.name(who)),
+            T,
+            async {
+                club_feed_authors(net, who, club)
+                    .await
+                    .map(|v| (v == both).then_some(()))
+            }
+            .await
+        )?;
+    }
+
+    let left: ClubRecord = net.call(B, "clubs", "leave_club", club.clone()).await?;
+    check(
+        !left.is_member && left.member_count == 1,
+        format!(
+            "after leaving: is_member={} member_count={}",
+            left.is_member, left.member_count
+        ),
+    )?;
+    let again: ClubRecord = net.call(B, "clubs", "leave_club", club.clone()).await?;
+    check(!again.is_member, "leaving twice must be harmless")?;
+    let mine: Vec<ClubRecord> = net.call(B, "clubs", "list_my_clubs", ()).await?;
+    check(
+        !mine.iter().any(|c| &c.meta.original_action_hash == club),
+        "club still in bob's own list",
+    )?;
+    for who in [A, C] {
+        eventually!(
+            format!("{} sees that bob left", net.name(who)),
+            T,
+            async {
+                club_members(net, who, club)
+                    .await
+                    .map(|v| (v == only_alice).then_some(()))
+            }
+            .await
+        )?;
+        eventually!(
+            format!(
+                "{} no longer gets bob's activities in the club",
+                net.name(who)
+            ),
+            T,
+            async {
+                club_feed_authors(net, who, club)
+                    .await
+                    .map(|v| (v == only_alice).then_some(()))
+            }
+            .await
+        )?;
+    }
+
+    let rejoined: ClubRecord = net.call(B, "clubs", "join_club", club.clone()).await?;
+    check(rejoined.is_member, "bob not a member after rejoining")?;
+    for who in [A, C] {
+        eventually!(
+            format!("{} sees that bob rejoined", net.name(who)),
+            T,
+            async {
+                club_members(net, who, club)
+                    .await
+                    .map(|v| (v == both).then_some(()))
+            }
+            .await
+        )?;
+    }
     Ok(())
 }
 
@@ -981,7 +1078,15 @@ async fn three_agents_on_three_conductors() {
         "S9 followers/club fail closed",
         s9_restricted(&net).await.map(|_| ()),
     );
-    sc.record("clubs membership + feed", clubs(&net).await);
+    let club = clubs(&net).await;
+    let club_hash = club.as_ref().ok().cloned();
+    sc.record("clubs membership + feed", club.map(|_| ()));
+    if let Some(club_hash) = club_hash {
+        sc.record(
+            "clubs leave + rejoin seen by others",
+            club_leave(&net, &club_hash).await,
+        );
+    }
     sc.record(
         "S13 delete withdraws links on all peers",
         s13_delete(&net).await,
