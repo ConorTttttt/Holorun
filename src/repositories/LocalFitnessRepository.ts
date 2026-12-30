@@ -1171,6 +1171,7 @@ export class LocalFitnessRepository implements FitnessRepository {
       profile: myProfile,
       privacyZones,
       trainingSettings: training.locked ? { status: 'locked' } : training.settings,
+      hiddenAthletes: await this.listHiddenAthletes(),
       activities: exportedActivities,
     };
 
@@ -1180,6 +1181,7 @@ export class LocalFitnessRepository implements FitnessRepository {
   private async restoreTarget(): Promise<RestoreTarget> {
     const db = await this.ensureSeeded();
     return {
+      selfAgent: await this.getCurrentAgent(),
       assertReady: async () => {
         const meta = await db.get('meta', 'app_meta');
         if (meta?.vaultEncryption?.enabled && !this.vaultKey) throw new VaultLockedError();
@@ -1195,6 +1197,10 @@ export class LocalFitnessRepository implements FitnessRepository {
           maskedPointCount: maskedCount,
         });
       },
+      getTrainingSettings: async () => (await this.getTrainingSettings()).settings,
+      saveTrainingSettings: (settings) => this.saveTrainingSettings(settings),
+      listHiddenAthletes: () => this.listHiddenAthletes(),
+      hideAthlete: (a) => this.setAthleteHidden(a.agent, a.level, a.displayName),
       createPrivateActivity: async (entry, data) => {
         await this.createActivity({ ...entry, visibility: 'private' }, data);
       },
@@ -1223,6 +1229,7 @@ export class LocalFitnessRepository implements FitnessRepository {
       this.emit('privacy_zones_changed');
       this.emit('activities_changed');
       this.emit('vault_changed');
+      this.emit('hidden_athletes_changed');
       if (options?.restoreProfile) this.emit('profile_changed');
     }
   }

@@ -29,6 +29,7 @@ fs.mkdirSync(OUT, { recursive: true });
 const PW_MODULE = process.env.TM_PLAYWRIGHT_MODULE ?? '/opt/node-tools/node_modules/playwright';
 const CHROME = process.env.TM_CHROME ?? '/usr/bin/google-chrome';
 
+const BACKUP_PASSWORD = 'e2e backup password';
 const MODE_KEY = 'trailmesh_backend_mode';
 const AGENT_KEY = 'trailmesh_runtime_agent';
 const TILE_HOST = 'tiles.openfreemap.org';
@@ -351,11 +352,20 @@ async function main(): Promise<number> {
     const backupFile = path.join(OUT, 'alice-backup.json');
     await step('alice exports a backup; bob (a different identity) restores it as private', async () => {
       await gotoNav(alice, 'Data Vault');
-      const [download] = await Promise.all([
-        alice.waitForEvent('download', { timeout: 30_000 }),
-        alice.getByRole('button', { name: /Export Complete Vault/ }).first().click(),
-      ]);
-      await download.saveAs(backupFile);
+      const save = async (button: string, file: string): Promise<void> => {
+        await alice.getByRole('button', { name: 'Save Backup' }).first().click();
+        await alice.locator('#backup-password').fill(BACKUP_PASSWORD);
+        await alice.locator('#backup-password-confirm').fill(BACKUP_PASSWORD);
+        const [download] = await Promise.all([
+          alice.waitForEvent('download', { timeout: 30_000 }),
+          alice.getByRole('button', { name: button }).click(),
+        ]);
+        await download.saveAs(file);
+      };
+      const protectedFile = path.join(OUT, 'alice-backup.tmbackup');
+      await save('Save with password', protectedFile);
+      if (fs.readFileSync(protectedFile, 'latin1').includes('Alice E2E')) throw new Error('protected backup is readable');
+      await save('Save without password', backupFile);
       const backup = JSON.parse(fs.readFileSync(backupFile, 'utf8'));
       if (backup.profile?.entry?.displayName !== 'Alice E2E') throw new Error('profile missing from the export');
       // The activity was logged by hand, so give the backup a raw track and a zone to restore.
@@ -374,6 +384,18 @@ async function main(): Promise<number> {
       fs.writeFileSync(backupFile, JSON.stringify(backup));
 
       currentPage = bob;
+      // The protected file opens in another browser, with the right password only.
+      await gotoNav(bob, 'Data Vault');
+      await bob.getByRole('button', { name: 'Restore from Backup' }).click();
+      await bob.getByTestId('restore-file-input').setInputFiles(protectedFile);
+      await bob.locator('#restore-password').fill('not the password');
+      await bob.getByRole('button', { name: 'Open backup' }).click();
+      await bob.getByTestId('restore-error').waitFor({ timeout: 30_000 });
+      await bob.locator('#restore-password').fill(BACKUP_PASSWORD);
+      await bob.getByRole('button', { name: 'Open backup' }).click();
+      await bob.getByTestId('restore-preview').waitFor({ timeout: 30_000 });
+      await bob.getByTestId('restore-dialog').getByRole('button', { name: 'Cancel' }).click();
+
       const added = async (): Promise<string> => {
         await gotoNav(bob, 'Data Vault');
         await bob.getByRole('button', { name: 'Restore from Backup' }).click();

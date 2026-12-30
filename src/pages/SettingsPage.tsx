@@ -37,6 +37,7 @@ import { GarminSyncStatusCard } from '../components/GarminSyncStatusCard';
 import { HiddenAthletesManager } from '../components/HiddenAthletesManager';
 import { ONLINE_MAPS_DISCLOSURE } from '../components/OnlineMapsOptIn';
 import { PrivacyZonesManager } from '../components/PrivacyZonesManager';
+import { SaveBackupDialog } from '../components/SaveBackupDialog';
 import { NetworkStatusPanel } from '../components/NetworkStatusPanel';
 import { useRequestGuard } from '../components/useRequestGuard';
 import { userSafeMessage } from '../holochain/errors';
@@ -100,6 +101,7 @@ export function SettingsPage() {
   const [myActivities, setMyActivities] = useState<Array<HolochainRecord<ActivityEntry>>>([]);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [saveOpen, setSaveOpen] = useState(false);
 
   useEffect(() => {
     if (!currentProfile) return;
@@ -215,26 +217,9 @@ export function SettingsPage() {
     }
   };
 
-  const handleExportJson = async () => {
-    try {
-      const json = await localRepository.exportLocalActivitiesJson();
-      const blob = new Blob([json], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `trailmesh-local-export-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
-      showToast('Local activity archive downloaded as JSON.');
-    } catch (err) {
-      showToast(userSafeMessage(err, 'Unable to export local data.'));
-    }
-  };
-
   return (
     <div className="space-y-6 max-w-5xl">
+      {saveOpen && <SaveBackupDialog repository={localRepository} onClose={() => setSaveOpen(false)} />}
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-[#0F172A] dark:text-[#F1F5F9]">
           Profile &amp; Settings
@@ -870,11 +855,11 @@ export function SettingsPage() {
         <div className="flex flex-wrap items-center gap-3 pt-1">
           <button
             type="button"
-            onClick={() => void handleExportJson()}
+            onClick={() => setSaveOpen(true)}
             className="inline-flex items-center gap-2 rounded-xl border border-[#CBD5E1] dark:border-[#25313D] bg-[#F8FAFC] dark:bg-[#0B1015] hover:border-[#2DD4BF] px-4 py-2.5 text-sm font-medium text-[#0F172A] dark:text-[#F1F5F9] transition-colors cursor-pointer"
           >
             <Download className="h-4 w-4 text-[#2DD4BF]" aria-hidden="true" />
-            Export Local Activities (JSON)
+            Save Local Demo Backup
           </button>
 
           {confirmReset ? (

@@ -42,6 +42,7 @@ import type {
   AgentPubKeyB64,
   AthleteProfileEntry,
   EncryptedPayload,
+  HiddenAthlete,
   HolochainRecord,
   PrivacyZone,
   PrivateActivityData,
@@ -690,6 +691,7 @@ export class NetworkVault {
       includeTelemetry: boolean;
       includePrivacyZones?: boolean;
       profile?: HolochainRecord<AthleteProfileEntry> | null;
+      hiddenAthletes?: readonly HiddenAthlete[];
     },
   ): Promise<string> {
     this.#assertOpen();
@@ -752,7 +754,7 @@ export class NetworkVault {
       scope: { dnaHash: this.#scope.dnaHash, agentPubKey: this.#scope.agentPubKey },
       notice:
         includeTelemetry || includeZones
-          ? 'Contains sensitive device-local data (raw GPS/sensor telemetry, training settings and/or privacy-zone locations). Store it securely; it is NOT encrypted.'
+          ? 'Contains sensitive device-local data (raw GPS/sensor telemetry, training settings, muted and blocked athletes and/or privacy-zone locations). Anyone who can read this text can read all of it.'
           : 'Contains your activity summaries only.',
       vault: {
         encryptionEnabled: enabled,
@@ -764,6 +766,7 @@ export class NetworkVault {
       profile: opts.profile ?? null,
       privacyZones,
       trainingSettings,
+      hiddenAthletes: opts.hiddenAthletes ?? [],
       identityRedirects: redirects,
       activities,
     };

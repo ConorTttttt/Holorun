@@ -6,10 +6,16 @@ import { IDBFactory } from 'fake-indexeddb';
 import { encodeHashToBase64, fakeActionHash, fakeAgentPubKey, fakeDnaHash, fakeEntryHash } from '@holochain/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPrivacyZone } from '../../../src/domain/privacyZones';
-import type { ActivityEntry, PrivateActivityData } from '../../../src/domain/types';
+import { asAgentPubKey, type ActivityEntry, type PrivateActivityData } from '../../../src/domain/types';
 import type { WireActivityRecord, WireCreateActivityInput, WireProfileRecord } from '../../../src/holochain/contract';
 import { TrailMeshNetworkError } from '../../../src/holochain/errors';
 import { BackupError, parseBackup } from '../../../src/privacy/backup';
+import {
+  isProtectedBackup,
+  openProtectedBackup,
+  protectBackup,
+  PROTECTED_BACKUP_SCHEMA,
+} from '../../../src/privacy/backupFile';
 import { HolochainFitnessRepository } from '../../../src/repositories/HolochainFitnessRepository';
 import { LocalFitnessRepository } from '../../../src/repositories/LocalFitnessRepository';
 import { locationNeedles, routeClosestApproach, syntheticTrackThroughHome } from '../../shared/geo';
@@ -17,6 +23,7 @@ import { locationNeedles, routeClosestApproach, syntheticTrackThroughHome } from
 const HOME = { lat: 47.3769183, lng: 8.5417123 };
 const START = Date.UTC(2026, 11, 1, 6);
 const PASS = 'unit vault passphrase 123';
+const TRAINING = { maxHeartRateBpm: 188, restingHeartRateBpm: 50 };
 let nextHash = 1;
 
 function entry(title: string, over: Partial<ActivityEntry> = {}): ActivityEntry {
@@ -114,6 +121,8 @@ async function filledDevice() {
     await a.repo.updateProfile({
       displayName: 'Robin', bio: 'hi', favouriteSports: ['running'], unitPreference: 'imperial', weeklyDistanceGoalKm: 42,
     });
+    await a.repo.saveTrainingSettings(TRAINING);
+    await a.repo.setAthleteHidden(asAgentPubKey(encodeHashToBase64(await fakeAgentPubKey(20))), 'blocked', 'Sam');
     await a.repo.createActivity(entry('Public loop', { visibility: 'public' }), telemetry(), { confirmPublic: true });
     await a.repo.createActivity(entry('Private loop', { startedAt: START + 86_400_000 }), telemetry());
     await a.repo.createActivity(entry('Pool', { startedAt: START + 2 * 86_400_000, activityType: 'swimming' }));
@@ -135,7 +144,7 @@ describe('restore in Network Mode', () => {
     await b.on(async () => {
       const backup = parse(json);
       expect(await b.repo.previewRestore(backup)).toEqual({
-        newActivities: 3, tracksToReattach: 0, alreadyHere: 0, newZones: 1,
+        newActivities: 3, detailsToPutBack: 0, alreadyHere: 0, newZones: 1, newHiddenAthletes: 1, addsTrainingSettings: true,
       });
       expect(b.chain).toHaveLength(0);
 
@@ -157,6 +166,13 @@ describe('restore in Network Mode', () => {
       const summaries = (d: typeof a) => d.chain.map((r) => r.summary);
       expect(summaries(b)).toEqual(summaries(a));
       expect((await b.repo.getVaultSummary()).storedRawTelemetryTracks).toBe(2);
+      expect((await b.repo.getTrainingSettings()).settings).toEqual(TRAINING);
+      expect(await b.repo.listHiddenAthletes()).toMatchObject([{ level: 'blocked', displayName: 'Sam' }]);
+      // Averages hidden from the public summary come back for their owner, but are not sent.
+      const loop = (await b.repo.listActivities()).find((r) => r.entry.title === 'Public loop');
+      expect(loop?.entry.avgHeartRateBpm).toBe(142);
+      expect(b.chain.find((r) => r.summary.title === 'Public loop')?.summary.avg_heart_rate_bpm).toBeNull();
+      expect(JSON.stringify(b.calls)).not.toContain('Sam');
       // The new device's own backup carries the same raw tracks.
       const again = parse(await b.repo.exportLocalActivitiesJson());
       expect(again.activities.map((x) => x.privateData)).toEqual(parse(json).activities.map((x) => x.privateData));
@@ -169,7 +185,7 @@ describe('restore in Network Mode', () => {
     await b.on(async () => {
       await b.repo.restoreBackup(parse(json));
       const second = await b.repo.restoreBackup(parse(json));
-      expect(second).toMatchObject({ activitiesAdded: 0, tracksReattached: 0, alreadyHere: 3, zonesAdded: 0 });
+      expect(second).toMatchObject({ activitiesAdded: 0, detailsPutBack: 0, alreadyHere: 3, zonesAdded: 0 });
       expect(b.chain).toHaveLength(3);
     });
   }, 60_000);
@@ -200,9 +216,11 @@ describe('restore in Network Mode', () => {
     const same = await device(7, new IDBFactory(), a.chain);
     await same.on(async () => {
       expect(await same.repo.restoreBackup(parse(json))).toMatchObject({
-        activitiesAdded: 0, tracksReattached: 2, alreadyHere: 3, zonesAdded: 1,
+        activitiesAdded: 0, detailsPutBack: 2, alreadyHere: 3, zonesAdded: 1,
       });
       expect(same.calls.some((c) => c.key === 'activities.create_activity')).toBe(false);
+      const loop = (await same.repo.listActivities()).find((r) => r.entry.title === 'Public loop');
+      expect(loop?.entry).toMatchObject({ hideBiometrics: true, avgHeartRateBpm: 142 });
     });
   }, 60_000);
 
@@ -265,6 +283,25 @@ describe('restore in Network Mode', () => {
     });
   }, 60_000);
 
+  it('keeps training settings and mutes already set here, and never hides yourself', async () => {
+    const { json } = await filledDevice();
+    const blocked = asAgentPubKey(JSON.parse(json).hiddenAthletes[0].agent);
+    const b = await device(9);
+    await b.on(async () => {
+      await b.repo.saveTrainingSettings({ maxHeartRateBpm: 170 });
+      await b.repo.setAthleteHidden(blocked, 'muted');
+      expect(await b.repo.restoreBackup(parse(json))).toMatchObject({
+        hiddenAthletesAdded: 0, trainingSettingsRestored: false,
+      });
+      expect((await b.repo.getTrainingSettings()).settings).toEqual({ maxHeartRateBpm: 170 });
+      expect((await b.repo.listHiddenAthletes())[0].level).toBe('muted');
+    });
+    const self = await device(20);
+    await self.on(async () => {
+      expect((await self.repo.restoreBackup(parse(json))).hiddenAthletesAdded).toBe(0);
+    });
+  }, 60_000);
+
   it('restores the public profile only when asked', async () => {
     const { json } = await filledDevice();
     const b = await device(9);
@@ -317,6 +354,19 @@ describe('parseBackup', () => {
     expect(backup.activities[0].entry).not.toHaveProperty('clubId');
   });
 
+  it('reports damaged settings and drops only the bad entries', async () => {
+    const { json } = await filledDevice();
+    const raw = JSON.parse(json);
+    raw.trainingSettings = { maxHeartRateBpm: 9_999 };
+    raw.hiddenAthletes.push({ agent: 'nonsense', level: 'blocked' }, null);
+    const backup = parse(JSON.stringify(raw));
+    expect(backup).toMatchObject({ settingsDamaged: true, trainingSettings: undefined });
+    expect(backup.hiddenAthletes).toHaveLength(1);
+    delete raw.hiddenAthletes; // backups made before the list was included
+    delete raw.trainingSettings;
+    expect(parse(JSON.stringify(raw))).toMatchObject({ settingsDamaged: false, hiddenAthletes: [] });
+  });
+
   it('reports what a locked export left out', async () => {
     const { a } = await filledDevice();
     const json = await a.on(async () => {
@@ -348,5 +398,49 @@ describe('restore in Local Demo Mode', () => {
       telemetry().rawGpsTrack.length,
     );
     expect((await second.restoreBackup(backup)).activitiesAdded).toBe(0);
+  });
+});
+
+describe('password-protected backup files', () => {
+  const FAST = 100_000;
+  const reasonOf = (p: Promise<unknown>) => p.then(() => 'opened', (e: unknown) => (e instanceof BackupError ? e.reason : e));
+
+  it('round trips, reveals nothing, and is smaller than the plain file', async () => {
+    const { json } = await filledDevice();
+    const file = await protectBackup(json, 'caf\u00e9 au lait', FAST);
+    expect(await isProtectedBackup(file)).toBe(true);
+    expect(await isProtectedBackup(new Blob([json]))).toBe(false);
+    const text = await file.text();
+    for (const needle of ['Public loop', 'Robin', 'Sam', 'Home', 'rawGpsTrack', 'lait']) expect(text).not.toContain(needle);
+    expect(file.size).toBeLessThan(json.length / 2);
+    // The same password typed with a combining accent still opens it.
+    expect(await openProtectedBackup(file, 'cafe\u0301 au lait')).toBe(json);
+  });
+
+  it('uses fresh randomness each time and 600 000 iterations by default', async () => {
+    const [one, two] = await Promise.all([protectBackup('{}', PASS), protectBackup('{}', PASS)]);
+    const header = async (b: Blob) => JSON.parse((await b.text()).split('\n')[0]);
+    const [h1, h2] = [await header(one), await header(two)];
+    expect(h1).toMatchObject({ schema: PROTECTED_BACKUP_SCHEMA, iterations: 600_000 });
+    expect(h1.saltB64).not.toBe(h2.saltB64);
+    expect(h1.ivB64).not.toBe(h2.ivB64);
+  });
+
+  it('refuses a wrong password, a short one, and any changed or cut file', async () => {
+    const file = await protectBackup('{"a":1}', PASS, FAST);
+    expect(await reasonOf(openProtectedBackup(file, 'something else'))).toBe('wrong_password');
+    expect(await reasonOf(protectBackup('{}', 'short'))).toBe('password_too_short');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const flipped = bytes.slice();
+    flipped[flipped.length - 20] ^= 1;
+    expect(await reasonOf(openProtectedBackup(new Blob([flipped]), PASS))).toBe('wrong_password');
+    expect(await reasonOf(openProtectedBackup(new Blob([bytes.slice(0, -5)]), PASS))).toBe('wrong_password');
+    const body = bytes.slice(bytes.indexOf(10));
+    const header = JSON.parse(new TextDecoder().decode(bytes.slice(0, bytes.indexOf(10))));
+    const withHeader = (h: object) => new Blob([JSON.stringify(h), body]);
+    expect(await reasonOf(openProtectedBackup(withHeader({ ...header, extra: 1 }), PASS))).toBe('wrong_password');
+    for (const bad of [{ iterations: 1 }, { iterations: 1e12 }, { saltB64: '***' }, { ivB64: 'AA==' }]) {
+      expect(await reasonOf(openProtectedBackup(withHeader({ ...header, ...bad }), PASS))).toBe('not_a_backup');
+    }
   });
 });
