@@ -14,10 +14,14 @@ import type {
   WireCommentRecord,
   WireKudosInfo,
   WireProfileRecord,
+  WireSealedView,
+  WireSharingInfo,
+  WireSharingRequest,
   WireUpdateActivityOutput,
 } from '../../src/holochain/contract';
 import { buildPublicationPayload } from '../../src/privacy/publication';
 import { sanitisedSummaryToWire } from '../../src/holochain/mappers';
+import { decodeSealedActivity, encodeSealedContent } from '../../src/holochain/sealedContent';
 import { createPrivacyZone } from '../../src/domain/privacyZones';
 import type { ActivityEntry } from '../../src/domain/types';
 import { locationNeedles, routeClosestApproach, syntheticTrackThroughHome } from '../shared/geo';
@@ -274,6 +278,52 @@ describe('real conductors over a loopback network', () => {
     for (const who of ['bob', 'charlie']) {
       expect(results[who][MARKER] ?? [], `${who} stores the private marker`).toEqual([]);
       for (const n of locationNeedles(HOME)) expect(results[who][n] ?? [], `${who} stores true location ${n}`).toEqual([]);
+    }
+  });
+
+  it('S13 private sharing: only approved followers open it, and removal cuts off new posts', async () => {
+    const sharing = <T>(who: Label, fn: string, payload: unknown = null) => r.call<T>(who, 'sharing', fn, payload);
+    const secret = `QA-SEALED-${Math.random().toString(16).slice(2, 10)}`;
+    const publish = (title: string) =>
+      sharing<Uint8Array>('alice', 'publish_sealed', {
+        kind: 'activity',
+        reference: new TextEncoder().encode(title),
+        body: encodeSealedContent({ type: 'activity', summary: summary(title) }),
+      });
+    const read = async (who: Label, record: Uint8Array) => {
+      await sharing(who, 'collect_keys', key('alice'));
+      const views = await sharing<WireSealedView[]>(who, 'list_sealed', { owner: key('alice'), kind: 'activity', limit: 50 });
+      return views.find((v) => same(v.record, record));
+    };
+    const title = (v: WireSealedView | undefined) => (v?.opened ? decodeSealedActivity(v.opened.body)?.title : undefined);
+    const approve = async (who: Label) => {
+      await eventually(`${who} asks alice`, async () => (await sharing<Uint8Array>(who, 'request_access', key('alice'))).length > 0);
+      const request = await eventually(`alice gets ${who}'s request`, async () =>
+        (await sharing<WireSharingRequest[]>('alice', 'list_requests')).find((q) => same(q.requester, key(who))));
+      await sharing('alice', 'approve_request', request.request);
+    };
+
+    await sharing('alice', 'set_private_profile', true);
+    await eventually('bob sees that alice is private', async () => {
+      const [info] = await sharing<WireSharingInfo[]>('bob', 'get_sharing_info', [key('alice')]);
+      return info.enabled && info.private_profile;
+    });
+    const first = await publish(`${secret} first`);
+    await approve('bob');
+    await eventually('bob opens the first post', async () => title(await read('bob', first)) === `${secret} first`);
+    const locked = await eventually('charlie receives the locked post', async () => read('charlie', first));
+    expect(locked.opened).toBeNull();
+
+    await approve('charlie');
+    await eventually('charlie opens it once approved', async () => title(await read('charlie', first)) === `${secret} first`);
+    await sharing('alice', 'remove_follower', key('charlie'));
+    const second = await publish(`${secret} second`);
+    await eventually('bob opens the second post', async () => title(await read('bob', second)) === `${secret} second`);
+    const cutOff = await eventually('charlie receives the second post', async () => read('charlie', second));
+    expect(cutOff.opened).toBeNull();
+
+    for (const who of ['bob', 'charlie'] as Label[]) {
+      expect(scanDir(path.join(r.net.runDir, who), [secret]), `${who} stored readable content`).toEqual({});
     }
   });
 

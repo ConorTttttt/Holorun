@@ -34,6 +34,7 @@ import {
 import { useApp } from '../repositories/AppContext';
 import { AthleteAvatar } from '../components/AthleteAvatar';
 import { GarminSyncStatusCard } from '../components/GarminSyncStatusCard';
+import { FollowerSharingPanel } from '../components/FollowerSharingPanel';
 import { HiddenAthletesManager } from '../components/HiddenAthletesManager';
 import { ONLINE_MAPS_DISCLOSURE } from '../components/OnlineMapsOptIn';
 import { PrivacyZonesManager } from '../components/PrivacyZonesManager';
@@ -69,6 +70,7 @@ export function SettingsPage() {
     currentProfile,
     isRepositoryReady,
     networkProfileMissing,
+    followerSharing,
     setupGuide,
     openSetupGuide,
     connectionState,
@@ -189,7 +191,9 @@ export function SettingsPage() {
       });
       showToast(
         isNetwork
-          ? 'Athlete profile published; units and goals saved as a private entry.'
+          ? followerSharing?.privateProfile
+            ? 'Profile saved. Only your name is public; approved followers see the rest.'
+            : 'Athlete profile published; units and goals saved as a private entry.'
           : 'Athlete profile and sport goals saved locally.',
       );
     } catch (err) {
@@ -484,6 +488,8 @@ export function SettingsPage() {
         </section>
       )}
 
+      {isNetwork && isRepositoryReady && <FollowerSharingPanel />}
+
       {/* Athlete Profile & Sport-Specific Weekly Goals Form */}
       {isRepositoryReady && (
         <section
@@ -495,8 +501,10 @@ export function SettingsPage() {
           </h2>
           {isNetwork && (
             <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
-              Display name, bio, location and favourite sports are public on the network. Units and
-              weekly goals are stored as a private entry on your source chain.
+              {followerSharing?.privateProfile
+                ? 'Your profile is private: everyone sees your display name, and only approved followers see the rest.'
+                : 'Display name, bio, location and favourite sports are public on the network.'}{' '}
+              Units and weekly goals are stored as a private entry on your source chain.
             </p>
           )}
 

@@ -41,7 +41,7 @@ import { VaultLockedError } from '../domain/vaultCrypto';
 import { useApp } from '../repositories/AppContext';
 import { PublishConfirmDialog } from './PublishConfirmDialog';
 import { pickBodyStats } from '../privacy/bodyStats';
-import { requiredVisibilityDialog } from './visibilityDialog';
+import { requiredVisibilityDialog, restrictedOutcome } from './visibilityDialog';
 import { RestrictedSharingNotice } from './RestrictedSharingNotice';
 import { isTrailMeshNetworkError, userSafeMessage } from '../holochain/errors';
 import { GarminSyncStatusCard } from './GarminSyncStatusCard';
@@ -171,6 +171,7 @@ export function ImportActivityModal() {
     closeImportModal,
     repository,
     backendMode,
+    followerSharing,
     isRepositoryReady,
     unit,
     activeDemoHub,
@@ -313,7 +314,7 @@ export function ImportActivityModal() {
         { includeSharedRoute: true },
       );
 
-      if (requiredVisibilityDialog(backendMode, null, visibility)) {
+      if (requiredVisibilityDialog(backendMode, null, visibility, followerSharing?.enabled)) {
         setPendingSave({ entry, privateData });
         return;
       }
@@ -342,6 +343,7 @@ export function ImportActivityModal() {
   ) => {
     const created = await repository.createActivity(entry, privateData, {
       confirmPublic: confirmed && entry.visibility === 'public',
+      confirmFollowers: confirmed && entry.visibility === 'followers',
       shareBodyStats,
     });
     if (isNetwork) {
@@ -350,7 +352,7 @@ export function ImportActivityModal() {
           ? `Imported ${parsed?.originalFileName ?? 'activity'}: sanitised summary published; raw track kept in your vault.`
           : entry.visibility === 'private'
             ? `Imported ${parsed?.originalFileName ?? 'activity'} as a private activity.`
-            : 'Restricted sharing is not available yet — imported as a private activity.',
+            : `Imported ${parsed?.originalFileName ?? 'activity'}. ${restrictedOutcome(created.entry)}`,
       );
     } else {
       showToast(`Imported ${parsed?.originalFileName ?? 'activity'} into your local vault.`);
@@ -394,7 +396,7 @@ export function ImportActivityModal() {
     >
       <PublishConfirmDialog
         open={pendingSave !== null}
-        kind="publish"
+        kind={pendingSave?.entry.visibility === 'followers' ? 'share' : 'publish'}
         entry={pendingSave?.entry ?? null}
         privateData={pendingSave?.privateData}
         busy={saving}
@@ -699,7 +701,11 @@ export function ImportActivityModal() {
                           </option>
                         ))}
                       </select>
-                      <RestrictedSharingNotice visibility={visibility} backendMode={backendMode} />
+                      <RestrictedSharingNotice
+                        visibility={visibility}
+                        backendMode={backendMode}
+                        followerSharingOn={followerSharing?.enabled}
+                      />
                     </div>
 
                     <div className="sm:col-span-2">

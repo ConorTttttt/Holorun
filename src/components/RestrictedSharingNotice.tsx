@@ -2,29 +2,37 @@ import { Info } from 'lucide-react';
 import type { ActivityVisibility, BackendMode } from '../domain/types';
 
 /**
- * Network Mode: followers/club sharing is not implemented in this release. Such activities fail
- * closed — they are stored privately and never published (never downgraded to public).
+ * Network Mode: says who will really receive a followers/club activity. Without follower sharing
+ * (and always for clubs) such activities fail closed: stored privately, never made public.
  */
 export function RestrictedSharingNotice({
   visibility,
   backendMode,
   wasPublished = false,
+  followerSharingOn = false,
 }: {
   visibility: ActivityVisibility;
   backendMode: BackendMode;
   wasPublished?: boolean;
+  followerSharingOn?: boolean;
 }) {
   if (backendMode !== 'holochain_network') return null;
   if (visibility === 'followers' || visibility === 'club') {
+    const shared = visibility === 'followers' && followerSharingOn;
     return (
       <p
-        data-testid="restricted-sharing-notice"
+        data-testid={shared ? 'follower-sharing-notice' : 'restricted-sharing-notice'}
         className="mt-2 flex items-start gap-1.5 rounded-xl border border-[#2DD4BF]/35 bg-[#2DD4BF]/8 px-3 py-2 text-xs text-[#0F766E] dark:text-[#2DD4BF]"
       >
         <Info className="h-3.5 w-3.5 shrink-0 mt-px" aria-hidden="true" />
-        {visibility === 'club' ? 'Club' : 'Followers'}-only sharing is not available yet. This
-        activity will stay private on your source chain and will not be shared with anyone
-        {wasPublished ? '; the current public version will be withdrawn' : ''}.
+        <span>
+          {shared
+            ? 'Only followers you approved can open this activity. You will confirm what they receive before anything is sent'
+            : visibility === 'club'
+              ? 'Club-only sharing is not available yet. This activity will stay private on your source chain and will not be shared with anyone'
+              : 'Sharing with followers is off. This activity will stay private on your source chain and will not be shared with anyone until you turn it on in Settings and save the activity again'}
+          {wasPublished ? '. The current public version will be withdrawn' : ''}.
+        </span>
       </p>
     );
   }

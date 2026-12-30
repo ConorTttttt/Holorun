@@ -7,8 +7,6 @@ import {
   Plus,
   ShieldCheck,
   Target,
-  UserCheck,
-  UserPlus,
   Users,
 } from 'lucide-react';
 import {
@@ -32,6 +30,7 @@ import type {
 import { useApp } from '../repositories/AppContext';
 import { ActivityFeedCard } from '../components/ActivityFeedCard';
 import { AthleteAvatar } from '../components/AthleteAvatar';
+import { FollowLabel, followToast } from '../components/FollowLabel';
 import { HolochainDisconnectedState } from '../components/HolochainDisconnectedState';
 import { NetworkProfileSetupBanner } from '../components/NetworkProfileSetupBanner';
 import { useRequestGuard } from '../components/useRequestGuard';
@@ -62,6 +61,7 @@ export function HomePage() {
   const [myActivities, setMyActivities] = useState<Array<HolochainRecord<FeedItem['record']['entry']>>>([]);
   const [profiles, setProfiles] = useState<Array<HolochainRecord<AthleteProfileEntry>>>([]);
   const [following, setFollowing] = useState<AgentPubKeyB64[]>([]);
+  const [requested, setRequested] = useState<AgentPubKeyB64[]>([]);
   const [clubs, setClubs] = useState<Array<HolochainRecord<ClubEntry>>>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -76,6 +76,7 @@ export function HomePage() {
       setMyActivities([]);
       setProfiles([]);
       setFollowing([]);
+      setRequested([]);
       setClubs([]);
       setLoading(false);
       return;
@@ -84,11 +85,12 @@ export function HomePage() {
     setError(null);
     try {
       const agent = await repository.getCurrentAgent();
-      const [feed, mine, allProfiles, followingAgents, allClubs] = await Promise.all([
+      const [feed, mine, allProfiles, followingAgents, requestedAgents, allClubs] = await Promise.all([
         repository.getFeed(scope),
         repository.listActivities({ author: agent }),
         repository.listProfiles(),
         repository.listFollowing(agent),
+        repository.listRequestedFollows(),
         repository.listClubs(),
       ]);
       if (!isCurrent()) return;
@@ -96,6 +98,7 @@ export function HomePage() {
       setMyActivities(mine);
       setProfiles(allProfiles);
       setFollowing(followingAgents);
+      setRequested(requestedAgents);
       setClubs(allClubs);
     } catch (err) {
       if (!isCurrent()) return;
@@ -115,6 +118,7 @@ export function HomePage() {
     return map;
   }, [profiles]);
 
+  const requestedSet = useMemo(() => new Set<string>(requested), [requested]);
   const followingSet = useMemo(() => new Set<string>(following), [following]);
 
   const weeklySummary = useMemo(() => computeWeeklySummary(myActivities), [myActivities]);
@@ -153,7 +157,8 @@ export function HomePage() {
     try {
       const nowFollowing = await repository.toggleFollow(targetAgent);
       const targetName = profilesByAgent.get(targetAgent)?.entry.displayName ?? 'Athlete';
-      showToast(nowFollowing ? `Following ${targetName}` : `Unfollowed ${targetName}`);
+      const approved = nowFollowing && currentAgent ? await repository.listFollowing(currentAgent) : [];
+      showToast(followToast(targetName, nowFollowing, approved.includes(targetAgent)));
     } catch (err) {
       showToast(userSafeMessage(err, 'Unable to update follow status.'));
     }
@@ -390,6 +395,7 @@ export function HomePage() {
                 key={item.record.meta.originalActionHash}
                 item={item}
                 isFollowingAuthor={followingSet.has(item.record.meta.author)}
+                hasRequestedAuthor={requestedSet.has(item.record.meta.author)}
                 profilesByAgent={profilesByAgent}
                 onToggleFollow={handleToggleFollow}
                 onToggleKudos={handleToggleKudos}
@@ -496,6 +502,7 @@ export function HomePage() {
           <ul className="mt-3.5 space-y-3">
             {suggestedAthletes.map((athlete) => {
               const isFollowed = followingSet.has(athlete.meta.author);
+              const isRequested = !isFollowed && requestedSet.has(athlete.meta.author);
               return (
                 <li key={athlete.meta.author} className="flex items-center justify-between gap-2.5">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -519,25 +526,17 @@ export function HomePage() {
                     aria-label={
                       isFollowed
                         ? `Unfollow ${athlete.entry.displayName}`
-                        : `Follow ${athlete.entry.displayName}`
+                        : isRequested
+                          ? `Withdraw follow request to ${athlete.entry.displayName}`
+                          : `Follow ${athlete.entry.displayName}`
                     }
                     className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer shrink-0 ${
-                      isFollowed
+                      isFollowed || isRequested
                         ? 'border-[#CBD5E1] dark:border-[#25313D] text-[#475569] dark:text-[#94A3B8]'
                         : 'border-[#FF6B35]/50 bg-[#FF6B35]/10 text-[#D94E1F] dark:text-[#FF8559] hover:bg-[#FF6B35]/20'
                     }`}
                   >
-                    {isFollowed ? (
-                      <>
-                        <UserCheck className="h-3 w-3" aria-hidden="true" />
-                        Following
-                      </>
-                    ) : (
-                      <>
-                        <UserPlus className="h-3 w-3" aria-hidden="true" />
-                        Follow
-                      </>
-                    )}
+                    <FollowLabel following={isFollowed} requested={isRequested} />
                   </button>
                 </li>
               );

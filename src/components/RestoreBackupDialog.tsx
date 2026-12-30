@@ -33,7 +33,7 @@ const LIST_CLASS =
 
 /** Mount while open. Nothing is written until the athlete confirms the review step. */
 export function RestoreBackupDialog({ onClose }: { onClose: () => void }) {
-  const { repository, backendMode, currentAgent, currentProfile } = useApp();
+  const { repository, backendMode, currentAgent, currentProfile, followerSharing } = useApp();
   const [step, setStep] = useState<Step>({ kind: 'choose' });
   const [error, setError] = useState<string | null>(null);
   const [restoreProfile, setRestoreProfile] = useState(false);
@@ -139,7 +139,9 @@ export function RestoreBackupDialog({ onClose }: { onClose: () => void }) {
               </span>
               <span className="block mt-0.5">
                 {currentProfile ? 'This replaces the profile you have here. ' : ''}
-                {isNetwork
+                {isNetwork && followerSharing?.privateProfile
+                  ? 'Your profile is private, so only your name becomes public. The rest goes encrypted to followers you approve. Units and goals stay private.'
+                  : isNetwork
                   ? 'Your name, bio, location, picture link and favourite sports become public on the network, and other people may keep copies. Units and goals stay private.'
                   : ''}
               </span>

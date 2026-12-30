@@ -734,6 +734,10 @@ export class LocalFitnessRepository implements FitnessRepository {
     return true;
   }
 
+  async listRequestedFollows(): Promise<AgentPubKeyB64[]> {
+    return [];
+  }
+
   async listFollowing(agent: AgentPubKeyB64): Promise<AgentPubKeyB64[]> {
     const db = await this.ensureSeeded();
     const rows = await db.getAllFromIndex('follows', 'by-follower', agent);

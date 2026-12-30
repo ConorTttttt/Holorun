@@ -51,8 +51,9 @@ function SharingStep() {
         </ul>
       </div>
       <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-        Sharing with only followers or a club isn’t available yet. Activities set that way stay
-        private.
+        Want fewer people to see you? In Profile &amp; Settings you can make your profile private and
+        approve who follows you. Then you can share activities with only those followers. Sharing
+        with only a club isn’t available yet, so activities set that way stay private.
       </p>
     </div>
   );

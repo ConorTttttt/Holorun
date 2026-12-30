@@ -96,6 +96,8 @@ async function device(agentSeed: number, factory = new IDBFactory(), chain: Wire
       chain.push(rec);
       return rec;
     }
+    if (key === 'sharing.get_sharing_info') return [{ agent, enabled: false, private_profile: false }];
+    if (key === 'sharing.list_my_access') return [];
     throw new Error(`unexpected call ${key}`);
   }) as never);
   /** Each device sees only its own database. */

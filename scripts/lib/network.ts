@@ -86,6 +86,7 @@ import {
 import {
   APP_ID,
   ROLE_NAME,
+  SHARING_ROLE_NAME,
   ensureAppInterface,
   grantSigningCapability,
   issueSingleUseToken,
@@ -94,7 +95,7 @@ import {
 } from "./session.ts";
 import { resolveToolchain } from "./tools.ts";
 
-export { ADMIN_ORIGIN, APP_ID, ROLE_NAME, LOOPBACK };
+export { ADMIN_ORIGIN, APP_ID, ROLE_NAME, SHARING_ROLE_NAME, LOOPBACK };
 
 /** libsodium key pair type, as used by @holochain/client signing credentials. */
 export type KeyPair = SigningCredentials["keyPair"];
@@ -123,6 +124,8 @@ export interface AgentHandle {
   /** Current admin websocket (replaced after restart/reconnect; null while stopped). */
   readonly adminWs: AdminWebsocket;
   readonly cellId: CellId;
+  /** Cell of the `sharing` role (same agent key, separate network). */
+  readonly sharingCellId: CellId;
   readonly agentPubKey: AgentPubKey;
   /** `encodeHashToBase64(agentPubKey)` */
   readonly agentPubKeyB64: string;
@@ -174,9 +177,10 @@ class AgentNode implements AgentHandle {
   proc: ManagedProcess | null = null;
   ws: AdminWebsocket | null = null;
   cell: CellId | null = null;
+  sharingCell: CellId | null = null;
   key: AgentPubKey | null = null;
-  /** Outstanding session grants issued by openAppSession (revoked on network stop). */
-  readonly grants = new Set<string>();
+  /** Outstanding session grants issued by openAppSession and their cell (revoked on network stop). */
+  readonly grants = new Map<string, CellId>();
   readonly #passphrase = newPassphrase();
 
   constructor(
@@ -195,6 +199,10 @@ class AgentNode implements AgentHandle {
   get cellId(): CellId {
     if (this.cell === null) throw new Error(`agent ${this.label} has no cell yet`);
     return this.cell;
+  }
+  get sharingCellId(): CellId {
+    if (this.sharingCell === null) throw new Error(`agent ${this.label} has no sharing cell yet`);
+    return this.sharingCell;
   }
   get agentPubKey(): AgentPubKey {
     if (this.key === null) throw new Error(`agent ${this.label} has no agent key yet`);
@@ -232,10 +240,10 @@ class AgentNode implements AgentHandle {
   }
 
   async revokeAllGrants(): Promise<void> {
-    if (!this.running || this.ws === null || this.cell === null) return;
-    for (const b64 of [...this.grants]) {
+    if (!this.running || this.ws === null) return;
+    for (const [b64, cellId] of [...this.grants]) {
       try {
-        await this.ws.revokeZomeCallCapability({ action_hash: decodeHashFromBase64(b64), cell_id: this.cell });
+        await this.ws.revokeZomeCallCapability({ action_hash: decodeHashFromBase64(b64), cell_id: cellId });
       } catch {
         // conductor stopping; nothing else to do
       }
@@ -313,6 +321,7 @@ export async function startDevNetwork(opts: DevNetworkOptions): Promise<DevNetwo
         await admin.enableApp({ installed_app_id: APP_ID });
         n.key = agentKey;
         n.cell = provisionedCellId(info, ROLE_NAME);
+        n.sharingCell = provisionedCellId(info, SHARING_ROLE_NAME);
       }),
     );
 
@@ -354,6 +363,8 @@ export interface AppSessionOptions {
   origin: string;
   /** Exactly the functions the session may call, e.g. UI_CALLABLE_FUNCTIONS. */
   functions: ZomeFunctionList;
+  /** Which cell the session is for (default the trailmesh role). */
+  role?: typeof ROLE_NAME | typeof SHARING_ROLE_NAME;
   /** App token lifetime (default 30 s; the token is single-use). */
   tokenExpirySeconds?: number;
 }
@@ -383,13 +394,13 @@ export interface AppSession {
 export async function openAppSession(handle: AgentHandle, opts: AppSessionOptions): Promise<AppSession> {
   const admin = handle.adminWs;
   const appPort = await ensureAppInterface(admin, opts.origin, APP_ID);
-  const cellId = handle.cellId;
+  const cellId = opts.role === SHARING_ROLE_NAME ? handle.sharingCellId : handle.cellId;
   const [keyPair, signingKey] = await generateSigningKeyPair();
   const { capSecret, grantActionHash } = await grantSigningCapability(admin, cellId, signingKey, opts.functions);
   const token = await issueSingleUseToken(admin, APP_ID, opts.tokenExpirySeconds);
   const grantB64 = encodeHashToBase64(grantActionHash);
   const tracked = handle instanceof AgentNode ? handle.grants : null;
-  tracked?.add(grantB64);
+  tracked?.set(grantB64, cellId);
   return {
     appWsUrl: `ws://${LOOPBACK}:${appPort}`,
     appPort,

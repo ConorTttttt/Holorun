@@ -3,6 +3,8 @@ resolver = "2"
 members = [
   "dnas/trailmesh/zomes/integrity/*",
   "dnas/trailmesh/zomes/coordinator/*",
+  "dnas/sharing/zomes/integrity/*",
+  "dnas/sharing/zomes/coordinator/*",
   "crates/trailmesh_api",
   "tests/sweettest",
 ]
@@ -19,4 +21,5 @@ hdk = "=0.7.2"
 holochain_serialized_bytes = "=0.0.57"
 serde = { version = "1.0", features = ["derive"] }
 trailmesh_integrity = { path = "dnas/trailmesh/zomes/integrity/trailmesh_integrity" }
+sharing_integrity = { path = "dnas/sharing/zomes/integrity/sharing_integrity" }
 trailmesh_api = { path = "crates/trailmesh_api" }
