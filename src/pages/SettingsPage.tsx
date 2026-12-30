@@ -666,7 +666,7 @@ export function SettingsPage() {
       {/* Randomised Privacy Zones Manager */}
       {isRepositoryReady && <PrivacyZonesManager />}
 
-      {/* Honest Garmin & GPS Watch Sync Status */}
+      {/* Watch and bike computer import: device folder and what does not work yet */}
       <GarminSyncStatusCard />
 
       {/* Identity & Network Backend */}

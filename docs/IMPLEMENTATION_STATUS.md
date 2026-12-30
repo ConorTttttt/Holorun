@@ -65,6 +65,7 @@ fixes were completed by the lead.
 | `HolochainFitnessRepository` replaces the stub | Done (verified) | Browser e2e Network Mode 10/10 against real conductors |
 | AppContext, pages, publish/restricted/deletion notices | Done (verified) | tsc clean; browser e2e |
 | Network status in Settings (real agent key, DNA hash, connection state) | Done (verified) | Browser e2e asserts `uhCAk…`/`uhC0k…` from the live conductor |
+| Import from a plugged-in device folder (File System Access API, Chrome/Edge) | Partial | `tests/unit/deviceFolder`; exercised in Chromium against a simulated folder in Local Demo Mode (2026-12-30). Not tried with a real watch, a real folder picker or Network Mode |
 | Local Demo Mode | Done (verified after fix) | QA bug B1 (infinite recursion in `syncStatus.ts`) fixed by lead; regression test added; production build renders all pages |
 | Training calendar, heart-rate/power zones, training load; settings kept in the vault | Done (verified in Local Demo; Network Mode unit only) | 2026-12-30: `tests/unit/domain/training.test.ts`, `tests/unit/privacy/trainingSettings.test.ts`; production build driven in headless Chromium (desktop light/dark, 375 px, vault locked). No DNA change |
 
@@ -92,7 +93,12 @@ Details: `docs/TEST_REPORT.md`.
   zones are set by typing coordinates.
 - The production build has no conductor session broker: it needs a launcher (Holochain
   Launcher / Kangaroo) to provide app-websocket credentials. Not packaged.
-- Garmin/device sync is not implemented (not simulated).
+- Device import reads a folder the user picked, only while TrailMesh is open and visible, and
+  only in browsers with `showDirectoryPicker` (not Firefox or Safari, which get multi-file
+  selection). Many newer watches connect by MTP and may not be selectable as a folder.
+- Folder imports are always private and leave the shareable route off the entry. In Network Mode
+  the repository still adds the zone-masked route to the private entry, as for manual imports.
+- Account sync (Garmin Connect, Wahoo, ...) and Bluetooth sync are not built.
 
 ## Roadmap
 1. Restricted sharing: per-audience encryption (X25519 sealed boxes per follower) or a
@@ -101,5 +107,6 @@ Details: `docs/TEST_REPORT.md`.
 3. Downloadable regional maps so browsing reveals no location (M1).
 4. Multi-agent club scenarios in Sweettest and real-process suites.
 5. Membrane proofs or rate limits against spam (L7); moderation tooling.
-6. Device import pipelines (FIT/TCX) beyond GPX; real device sync only with vendor APIs.
+6. Test folder import with real devices; a desktop shell could watch without an open page.
+   Account sync is out of v1.0 (owner decision, 2026-12-30).
 7. Cross-device identity and key recovery (owner decision).

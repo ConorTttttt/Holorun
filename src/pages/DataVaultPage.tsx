@@ -394,7 +394,7 @@ export function DataVaultPage() {
               className="inline-flex items-center gap-1.5 rounded-xl bg-[#FF6B35] hover:bg-[#FF7E4F] px-3.5 py-2 text-xs font-semibold text-[#0B1015] transition-colors cursor-pointer"
             >
               <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-              Import .GPX / .FIT
+              Import .GPX / .FIT / .TCX
             </button>
             <button
               type="button"
