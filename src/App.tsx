@@ -1,6 +1,7 @@
 import { ActivityFormModal } from './components/ActivityFormModal';
 import { AppShell } from './components/AppShell';
 import { ImportActivityModal } from './components/ImportActivityModal';
+import { SetupGuide } from './components/SetupGuide';
 import { ActivitiesPage } from './pages/ActivitiesPage';
 import { ActivityDetailPage } from './pages/ActivityDetailPage';
 import { ClubsPage } from './pages/ClubsPage';
@@ -42,14 +43,25 @@ function TrailMeshRouter() {
   }
 }
 
+/** Dialogs opened from the shell; unreachable while the setup guide covers the app. */
+function ActivityDialogs() {
+  const { setupGuide } = useApp();
+  return (
+    <div inert={setupGuide !== 'closed'}>
+      <ActivityFormModal />
+      <ImportActivityModal />
+    </div>
+  );
+}
+
 export default function App() {
   return (
     <AppProvider>
       <AppShell>
         <TrailMeshRouter />
       </AppShell>
-      <ActivityFormModal />
-      <ImportActivityModal />
+      <ActivityDialogs />
+      <SetupGuide />
     </AppProvider>
   );
 }

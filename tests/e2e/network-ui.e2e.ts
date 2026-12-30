@@ -140,6 +140,29 @@ async function waitConnected(page: Page): Promise<{ agent: string; dna: string }
   return { agent, dna };
 }
 
+/** First connection of an identity: the setup guide covers the app until it is finished. */
+async function finishSetupGuide(page: Page, zone?: { lat: string; lng: string }): Promise<void> {
+  const guide = page.getByTestId('setup-guide');
+  await guide.waitFor({ timeout: 90_000 });
+  const next = page.getByTestId('setup-guide-next');
+  await next.click();
+  if (zone) {
+    await guide.getByRole('button', { name: 'Add Privacy Zone' }).click();
+    const save = guide.getByRole('button', { name: 'Save Privacy Zone' });
+    await save.click();
+    await page.getByRole('status').filter({ hasText: 'Set the zone to your own location first' }).waitFor({ timeout: 5_000 });
+    await guide.locator('#pz-lat').fill(zone.lat);
+    await guide.locator('#pz-lng').fill(zone.lng);
+    await save.click();
+    await guide.getByRole('button', { name: 'Next' }).waitFor({ timeout: 15_000 });
+  }
+  await next.click();
+  const warned = await page.getByTestId('setup-guide-no-zone-warning').count();
+  if (warned !== (zone ? 0 : 1)) throw new Error(`no-zone warning count ${warned} with zone=${Boolean(zone)}`);
+  await next.click();
+  await guide.waitFor({ state: 'detached', timeout: 5_000 });
+}
+
 async function cardFor(page: Page, title: string, scope: 'community' | 'mine' | 'following', secs: number) {
   const deadline = Date.now() + secs * 1000;
   for (;;) {
@@ -186,6 +209,18 @@ async function main(): Promise<number> {
     alice.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(`alice: ${m.text().slice(0, 160)}`); });
     await alice.goto(url);
     currentPage = alice;
+    await step('alice cannot reach the app before the setup guide; finishes it with a privacy zone', async () => {
+      await alice.getByTestId('setup-guide').waitFor({ timeout: 90_000 });
+      // Playwright still matches inert elements by role, so check that a real click cannot land.
+      const reached = await alice.getByRole('button', { name: /Log Activity/ }).first().click({ timeout: 2_000 })
+        .then(() => true, () => false);
+      if (reached) throw new Error('Log Activity is reachable while the setup guide is required');
+      await finishSetupGuide(alice, { lat: '51.5007', lng: '-0.1246' });
+      await alice.getByTestId('profile-form').waitFor({ timeout: 15_000 });
+      await alice.reload();
+      await alice.getByTestId('network-profile-missing').waitFor({ timeout: 90_000 });
+      if ((await alice.getByTestId('setup-guide').count()) !== 0) throw new Error('setup guide shown again after reload');
+    });
     let aliceKey = '';
     let dna = '';
     const connected = await step('alice connects in Network Mode; status panel shows real agent key + DNA hash', async () => {
@@ -233,6 +268,9 @@ async function main(): Promise<number> {
     bob.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(`bob: ${m.text().slice(0, 160)}`); });
     await bob.goto(url);
     currentPage = bob;
+    await step('bob finishes the setup guide without a zone and is warned', async () => {
+      await finishSetupGuide(bob);
+    });
     await step('bob connects with a different real agent key, same DNA', async () => {
       const r = await waitConnected(bob);
       if (!/^uhCAk/.test(r.agent) || r.agent === aliceKey) throw new Error('bob agent key missing or equal to alice');
@@ -339,6 +377,9 @@ async function main(): Promise<number> {
       await gotoNav(demo, 'Data Vault');
       await demo.getByTestId('vault-total-activities').waitFor({ timeout: 15_000 });
       return `total activities: ${(await demo.getByTestId('vault-total-activities').textContent())?.trim()}`;
+    });
+    await step('Local Demo: no setup guide', async () => {
+      if ((await demo.getByTestId('setup-guide').count()) !== 0) throw new Error('setup guide shown in Local Demo Mode');
     });
     await step('S15 Local Demo: import modal opens', async () => {
       await demo.getByRole('button', { name: /Import Activity/ }).first().click();

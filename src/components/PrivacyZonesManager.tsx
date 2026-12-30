@@ -322,6 +322,11 @@ export function PrivacyZonesManager() {
   const handleSaveNewZone = async (ev: React.FormEvent) => {
     ev.preventDefault();
     if (!label.trim()) return;
+    if (backendMode === 'holochain_network' && trueLat === defaultLat && trueLng === defaultLng) {
+      // A zone left on the form's example place would look like protection without giving any.
+      showToast('Set the zone to your own location first. The form starts on an example place.');
+      return;
+    }
     setSaving(true);
     try {
       const base = createPrivacyZone({

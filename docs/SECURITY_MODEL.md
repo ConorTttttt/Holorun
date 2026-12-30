@@ -130,6 +130,14 @@ can be hidden in v1; users are told that "private" means *content* privacy.
 8. The same sanitiser is used for private summaries, so limits and masking also apply to
    content stored privately (defence in depth if a record later becomes public).
 
+### First-time setup guide (Network Mode)
+`src/components/SetupGuide.tsx` explains what is public, offers privacy zones and states that
+publishing cannot be undone. It covers the UI until each identity finishes it on this device
+(`src/domain/setupGuide.ts`, `localStorage`), so the profile, activities, comments, kudos, follows
+and clubs cannot be shared through the UI before it has been seen. Adding a zone is optional; skipping
+it shows a warning. This is guidance, not access control: a modified client can bypass it.
+In Network Mode a zone cannot be saved on the form's built-in example location.
+
 ### Residual risks (not mitigated in v1)
 - **Already-published routes** stay on peers; adding a zone does not recall them (§11).
 - **Gap geometry:** the visible gap is a circle of radius `R` around the masked centre; the

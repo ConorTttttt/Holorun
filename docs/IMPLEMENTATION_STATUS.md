@@ -53,6 +53,7 @@ fixes were completed by the lead.
 | Publication sanitiser + explicit confirmation | Done (verified) | Unit tests; browser e2e uses the publish-confirmation dialog |
 | Outgoing payload guard | Done (verified) | Unit 33 tests; repository payload tests (S11 mock transport) |
 | Privacy zones (masked centre, effective radius, route split) | Done (verified) | Unit tests; real-process S10: closest approach 405–410 m for a 300 m zone |
+| First-time setup guide, required once per network identity before anything can be shared | Done (verified) | `setupGuide` unit tests; browser e2e 19/19 (2026-12-30): two real conductors, with and without a zone |
 | Network vault (per DNA+agent IndexedDB, AES-GCM, PBKDF2 600k, fail closed) | Done (verified, unit) | `networkVault.test.ts` |
 | Production CSP | Done (verified) | Production build visited in headless Chromium: 0 CSP violations (`docs/SECURITY_MODEL.md` §12) |
 | Third-party fonts/tiles | Open | M1/M2 documented residual risks |

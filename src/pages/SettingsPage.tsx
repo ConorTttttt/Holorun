@@ -67,6 +67,8 @@ export function SettingsPage() {
     currentProfile,
     isRepositoryReady,
     networkProfileMissing,
+    setupGuide,
+    openSetupGuide,
     connectionState,
     activeDemoHub,
     theme,
@@ -639,8 +641,29 @@ export function SettingsPage() {
         </section>
       )}
 
-      {/* Randomised Privacy Zones Manager */}
-      {isRepositoryReady && <PrivacyZonesManager />}
+      {isNetwork && isRepositoryReady && (
+        <section className="rounded-2xl border border-[#E2E8F0] dark:border-[#25313D] bg-white dark:bg-[#141C24] p-5 sm:p-6 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+              Sharing &amp; Privacy Guide
+            </h2>
+            <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
+              What other people can see, how privacy zones work, and what to check before publishing.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={openSetupGuide}
+            data-testid="settings-open-setup-guide"
+            className="rounded-xl border border-[#CBD5E1] dark:border-[#25313D] bg-[#F8FAFC] dark:bg-[#0B1015] hover:border-[#2DD4BF] px-4 py-2 text-sm font-medium text-[#0F172A] dark:text-[#F1F5F9] cursor-pointer"
+          >
+            Read it again
+          </button>
+        </section>
+      )}
+
+      {/* Randomised Privacy Zones Manager (the setup guide shows its own while open) */}
+      {isRepositoryReady && setupGuide === 'closed' && <PrivacyZonesManager />}
 
       {/* Honest Garmin & GPS Watch Sync Status */}
       <GarminSyncStatusCard />
