@@ -82,7 +82,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     backendMode,
     networkStatus,
     toastMessage,
+    setupGuide,
   } = useApp();
+
+  const covered = setupGuide !== 'closed';
 
   const activeNavId: AppPage = page === 'activity-detail' ? 'activities' : page;
 
@@ -91,6 +94,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Desktop Left Sidebar */}
       <aside
         aria-label="Main sidebar"
+        inert={covered}
         className="hidden lg:flex lg:flex-col lg:w-60 lg:fixed lg:inset-y-0 lg:left-0 border-r border-[#E2E8F0] dark:border-[#25313D] bg-white dark:bg-[#10171F] z-30"
       >
         <div className="h-16 px-5 flex items-center gap-3 border-b border-[#E2E8F0] dark:border-[#25313D]">
@@ -166,7 +170,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0 lg:pl-60">
+      <div inert={covered} className="flex-1 flex flex-col min-w-0 lg:pl-60">
         {/* Top Bar */}
         <header className="sticky top-0 z-20 pt-safe border-b border-[#E2E8F0] dark:border-[#25313D] bg-white/95 dark:bg-[#0B1015]/95 backdrop-blur-sm">
           <div className="h-14 lg:h-16 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-3">
@@ -283,6 +287,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Mobile Bottom Navigation */}
       <nav
         aria-label="Mobile navigation"
+        inert={covered}
         className="lg:hidden fixed bottom-0 inset-x-0 z-30 pb-safe border-t border-[#E2E8F0] dark:border-[#25313D] bg-white/95 dark:bg-[#10171F]/95 backdrop-blur-md"
       >
         <div className="h-14 grid grid-cols-6">
@@ -314,7 +319,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 lg:bottom-6 right-4 lg:right-6 z-50 rounded-xl border border-[#25313D] bg-[#141C24] text-[#F1F5F9] px-4 py-2.5 text-sm shadow-lg max-w-[calc(100vw-2rem)]"
+          className="fixed bottom-20 lg:bottom-6 right-4 lg:right-6 z-[100] rounded-xl border border-[#25313D] bg-[#141C24] text-[#F1F5F9] px-4 py-2.5 text-sm shadow-lg max-w-[calc(100vw-2rem)]"
         >
           {toastMessage}
         </div>

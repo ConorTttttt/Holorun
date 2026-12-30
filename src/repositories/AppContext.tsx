@@ -13,6 +13,7 @@ import type {
   RuntimeConnectionState,
   UnitPreference,
 } from '../domain/types';
+import { agentNeedingSetupGuide, markSetupGuideFinished } from '../domain/setupGuide';
 import { isTrailMeshNetworkError, userSafeMessage } from '../holochain/errors';
 import { fetchRuntimeAgents, isValidAgentLabel } from '../holochain/session';
 import { ONLINE_MAPS_STORAGE_KEY, readOnlineMapsConsent } from '../components/basemap';
@@ -48,6 +49,13 @@ interface AppContextValue {
   isRepositoryReady: boolean;
   /** Network Mode: connected but this agent has not created a profile yet. */
   networkProfileMissing: boolean;
+  /**
+   * First-time setup guide. 'required': this network identity has not finished it, so it covers
+   * the app until it is finished; 'review': reopened from Settings; 'closed' otherwise.
+   */
+  setupGuide: 'closed' | 'required' | 'review';
+  openSetupGuide: () => void;
+  finishSetupGuide: () => void;
   runtimeAgents: string[];
   selectedRuntimeAgent: string;
   setSelectedRuntimeAgent: (label: string) => void;
@@ -168,6 +176,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [hiddenByAgent, setHiddenByAgent] = useState<ReadonlyMap<string, HiddenAthlete>>(new Map());
   const [blockTarget, setBlockTarget] = useState<AppContextValue['blockTarget']>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [setupGuideReview, setSetupGuideReview] = useState(false);
+  /** Covers this session when the browser refuses to store that the guide was finished. */
+  const [setupGuideFinishedFor, setSetupGuideFinishedFor] = useState<string | null>(null);
 
   const repository: FitnessRepository =
     backendMode === 'local_demo' ? localRepoSingleton : holochainRepoSingleton;
@@ -404,6 +415,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setImportModalOpen(false);
   }, []);
 
+  // Uses the connection status, not `currentAgent`: that stays null if the profile fails to load,
+  // and publishing would still be possible.
+  const pendingSetupAgent = agentNeedingSetupGuide(backendMode, networkStatus, window.localStorage);
+  const setupGuideAgent = pendingSetupAgent === setupGuideFinishedFor ? null : pendingSetupAgent;
+  const setupGuide = setupGuideAgent ? 'required' : setupGuideReview ? 'review' : 'closed';
+
+  const openSetupGuide = useCallback(() => setSetupGuideReview(true), []);
+
+  const finishSetupGuide = useCallback(() => {
+    if (setupGuideAgent) {
+      markSetupGuideFinished(window.localStorage, setupGuideAgent);
+      setSetupGuideFinishedFor(setupGuideAgent);
+    }
+    setSetupGuideReview(false);
+  }, [setupGuideAgent]);
+
   const conductorUrl = networkStatus?.appWebsocketUrl ?? SESSION_ENDPOINT_LABEL;
   const effectiveConnectionState: RuntimeConnectionState =
     backendMode === 'local_demo' ? 'connected' : connectionState;
@@ -502,6 +529,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       connectionErrorCode,
       isRepositoryReady,
       networkProfileMissing,
+      setupGuide,
+      openSetupGuide,
+      finishSetupGuide,
       runtimeAgents,
       selectedRuntimeAgent,
       setSelectedRuntimeAgent,
@@ -555,6 +585,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       connectionErrorCode,
       isRepositoryReady,
       networkProfileMissing,
+      setupGuide,
+      openSetupGuide,
+      finishSetupGuide,
       runtimeAgents,
       selectedRuntimeAgent,
       setSelectedRuntimeAgent,

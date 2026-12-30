@@ -92,6 +92,7 @@ export function DataVaultPage() {
     networkStatus,
     unit,
     dataVersion,
+    setupGuide,
     navigate,
     openActivityDetail,
     openImportModal,
@@ -864,7 +865,7 @@ export function DataVaultPage() {
       </section>
 
       {/* Randomised Privacy Zones Manager */}
-      <PrivacyZonesManager />
+      {setupGuide === 'closed' && <PrivacyZonesManager />}
 
       {/* Collapsed-by-default Advanced Data Inspector */}
       <details
