@@ -16,6 +16,9 @@ export interface Locator {
   textContent(): Promise<string | null>;
   getAttribute(name: string): Promise<string | null>;
   isDisabled(): Promise<boolean>;
+  isEnabled(): Promise<boolean>;
+  inputValue(): Promise<string>;
+  getByText(text: string | RegExp): Locator;
 }
 
 export interface ConsoleMessage {
@@ -28,10 +31,11 @@ export interface Page {
   reload(): Promise<unknown>;
   getByTestId(id: string): Locator;
   getByRole(role: string, opts?: { name?: string | RegExp }): Locator;
+  getByText(text: string | RegExp): Locator;
   locator(selector: string): Locator;
   waitForFunction<A>(fn: (arg: A) => unknown, arg: A, opts?: { timeout?: number }): Promise<unknown>;
   waitForTimeout(ms: number): Promise<void>;
-  screenshot(opts: { path: string }): Promise<unknown>;
+  screenshot(opts: { path: string; fullPage?: boolean }): Promise<unknown>;
   evaluate<R>(fn: () => R): Promise<R>;
   on(event: 'console', cb: (m: ConsoleMessage) => void): void;
   on(event: 'pageerror', cb: (e: Error) => void): void;

@@ -62,7 +62,7 @@ import { getEntrySyncStatus } from '../components/syncStatus';
 import { useRequestGuard } from '../components/useRequestGuard';
 import { DeletionRetentionNotice } from '../components/DeletionRetentionNotice';
 import { PublishConfirmDialog, type VisibilityDialogKind } from '../components/PublishConfirmDialog';
-import { requiredVisibilityDialog } from '../components/visibilityDialog';
+import { requiredVisibilityDialog, restrictedOutcome, wasPublishedPublicly } from '../components/visibilityDialog';
 import { userSafeMessage } from '../holochain/errors';
 import { ActivityRouteMap } from '../components/ActivityRouteMap';
 import { AthleteAvatar } from '../components/AthleteAvatar';
@@ -104,6 +104,7 @@ export function ActivityDetailPage() {
   const {
     repository,
     backendMode,
+    followerSharing,
     isRepositoryReady,
     selectedActivityHash,
     currentAgent,
@@ -365,7 +366,7 @@ export function ActivityDetailPage() {
   ) => {
     if (!record) return;
     const nextVisibility = patch.visibility ?? record.entry.visibility;
-    const dialog = requiredVisibilityDialog(backendMode, record.entry, nextVisibility);
+    const dialog = requiredVisibilityDialog(backendMode, record.entry, nextVisibility, followerSharing?.enabled);
     if (dialog && !confirmed) {
       setPendingUpdate({ patch, kind: dialog, successMessage });
       return;
@@ -373,12 +374,11 @@ export function ActivityDetailPage() {
     try {
       const updated = await repository.updateActivity(record.meta.originalActionHash, patch, {
         confirmPublic: nextVisibility === 'public' && confirmed,
+        confirmFollowers: nextVisibility === 'followers' && confirmed,
       });
       setRecord(updated);
       if (isNetwork && (nextVisibility === 'followers' || nextVisibility === 'club')) {
-        showToast(
-          `${getVisibilityLabel(nextVisibility)} sharing is not available yet — this activity is kept private.`,
-        );
+        showToast(restrictedOutcome(updated.entry));
       } else {
         showToast(successMessage);
       }
@@ -568,6 +568,7 @@ export function ActivityDetailPage() {
         kind={pendingUpdate?.kind ?? 'publish'}
         entry={pendingUpdate ? { ...entry, ...pendingUpdate.patch } : null}
         busy={updateBusy}
+        wasPublished={wasPublishedPublicly(entry)}
         onConfirm={() => void confirmPendingUpdate()}
         onCancel={() => setPendingUpdate(null)}
       />

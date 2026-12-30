@@ -22,6 +22,8 @@ export interface RuntimeSession {
   token: number[];
   capSecret: Uint8Array;
   cellId: [Uint8Array, Uint8Array];
+  /** The sharing cell and its own capability secret (memory only). */
+  sharing: { capSecret: Uint8Array; cellId: [Uint8Array, Uint8Array] };
   installedAppId: string;
   roleName: string;
   agentLabel: string;
@@ -109,6 +111,14 @@ function isStr(v: unknown): v is string {
   return typeof v === 'string' && v.length > 0;
 }
 
+/** Decodes one `{ cellId, capSecret }` pair; throws on any malformed part. */
+function parseCellAccess(cell: unknown, secret: unknown): { cellId: [Uint8Array, Uint8Array]; capSecret: Uint8Array } {
+  if (!Array.isArray(cell) || !isStr(cell[0]) || !isStr(cell[1]) || !isStr(secret)) throw new Error('malformed');
+  const capSecret = standardBase64ToBytes(secret);
+  if (capSecret.length !== 64) throw new Error('malformed');
+  return { cellId: [decodeHash(cell[0], 'dna'), decodeHash(cell[1], 'agent')], capSecret };
+}
+
 /** Validates the broker response shape. Exported for unit tests. */
 export function parseSessionResponse(body: unknown, requestedLabel: string): RuntimeSession {
   const bad = () => new TrailMeshNetworkError('INVALID_CONFIGURATION');
@@ -130,27 +140,35 @@ export function parseSessionResponse(body: unknown, requestedLabel: string): Run
   }
   const [dnaB64, agentB64] = b.cellId as unknown[];
   if (!isStr(dnaB64) || !isStr(agentB64)) throw bad();
-  let cellId: [Uint8Array, Uint8Array];
-  let capSecret: Uint8Array;
+  let main: ReturnType<typeof parseCellAccess>;
   try {
-    cellId = [decodeHash(dnaB64, 'dna'), decodeHash(agentB64, 'agent')];
-    capSecret = standardBase64ToBytes(b.capSecret);
+    main = parseCellAccess(b.cellId, b.capSecret);
   } catch {
     throw bad();
   }
-  if (capSecret.length !== 64) throw bad();
   const installedAppId = isStr(b.installedAppId) ? b.installedAppId : '';
   const roleName = isStr(b.roleName) ? b.roleName : '';
   if (installedAppId !== INSTALLED_APP_ID || roleName !== ROLE_NAME) {
     throw new TrailMeshNetworkError('INCOMPATIBLE_APP');
   }
+  let sharing: RuntimeSession['sharing'];
+  try {
+    const s = b.sharing as { cellId?: unknown; capSecret?: unknown } | undefined;
+    sharing = parseCellAccess(s?.cellId, s?.capSecret);
+  } catch {
+    // An app bundle from before the sharing network: never run without it, because
+    // followers-only activities would have nowhere safe to go.
+    throw new TrailMeshNetworkError('INCOMPATIBLE_APP');
+  }
+  if ((b.sharing as { cellId: unknown[] }).cellId[1] !== agentB64) throw bad();
   if (isStr(b.agentPubKey) && b.agentPubKey !== agentB64) throw bad();
   if (isStr(b.dnaHash) && b.dnaHash !== dnaB64) throw bad();
   return {
     appWebsocketUrl: url.toString(),
     token: token as number[],
-    capSecret,
-    cellId,
+    capSecret: main.capSecret,
+    cellId: main.cellId,
+    sharing,
     installedAppId,
     roleName,
     agentLabel: isStr(b.agentLabel) ? b.agentLabel : requestedLabel,
@@ -161,7 +179,7 @@ export function parseSessionResponse(body: unknown, requestedLabel: string): Run
 
 /**
  * Requests a session for `agentLabel`, authorising the given PUBLIC signing key. The broker
- * grants a signing capability limited to `UI_CALLABLE_FUNCTIONS`.
+ * grants signing capabilities limited to `UI_CALLABLE_FUNCTIONS` and `SHARING_CALLABLE_FUNCTIONS`.
  */
 export async function requestRuntimeSession(agentLabel: string, signingKey: Uint8Array): Promise<RuntimeSession> {
   if (!isValidAgentLabel(agentLabel)) throw new TrailMeshNetworkError('INVALID_CONFIGURATION');

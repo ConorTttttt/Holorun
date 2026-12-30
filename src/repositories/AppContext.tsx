@@ -6,6 +6,7 @@ import type {
   AthleteProfileEntry,
   BackendMode,
   DemoHubMetadata,
+  FollowerSharingStatus,
   HolochainRecord,
   NetworkErrorCode,
   NetworkStatus,
@@ -46,6 +47,8 @@ interface AppContextValue {
   isRepositoryReady: boolean;
   /** Network Mode: connected but this agent has not created a profile yet. */
   networkProfileMissing: boolean;
+  /** Network Mode: this athlete's private-sharing settings; null while unknown or in demo mode. */
+  followerSharing: FollowerSharingStatus | null;
   runtimeAgents: string[];
   selectedRuntimeAgent: string;
   setSelectedRuntimeAgent: (label: string) => void;
@@ -132,6 +135,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [currentProfile, setCurrentProfile] =
     useState<HolochainRecord<AthleteProfileEntry> | null>(null);
   const [activeDemoHub, setActiveDemoHub] = useState<DemoHubMetadata | null>(null);
+  const [followerSharing, setFollowerSharing] = useState<FollowerSharingStatus | null>(null);
   const [dataVersion, setDataVersion] = useState(0);
   const [isBootstrapping, setIsBootstrapping] = useState(true);
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
@@ -190,6 +194,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setCurrentAgent(agent);
         setCurrentProfile(profile);
         setActiveDemoHub(hub);
+        setFollowerSharing(null);
         if (profile) {
           setUnitFallback(profile.entry.unitPreference);
         }
@@ -202,11 +207,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!status.connected || !status.agentPubKey) {
         setCurrentAgent(null);
         setCurrentProfile(null);
+        setFollowerSharing(null);
         return;
       }
       const agent = status.agentPubKey;
-      const profile = await repository.getProfile(agent);
+      const [profile, sharing] = await Promise.all([
+        repository.getProfile(agent),
+        holochainRepoSingleton.getFollowerSharing(),
+      ]);
       if (!isCurrent()) return;
+      setFollowerSharing(sharing);
       setCurrentAgent(agent);
       setCurrentProfile(profile);
       if (profile) setUnitFallback(profile.entry.unitPreference);
@@ -402,6 +412,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       connectionErrorCode,
       isRepositoryReady,
       networkProfileMissing,
+      followerSharing,
       runtimeAgents,
       selectedRuntimeAgent,
       setSelectedRuntimeAgent,
@@ -446,6 +457,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       connectionErrorCode,
       isRepositoryReady,
       networkProfileMissing,
+      followerSharing,
       runtimeAgents,
       selectedRuntimeAgent,
       setSelectedRuntimeAgent,

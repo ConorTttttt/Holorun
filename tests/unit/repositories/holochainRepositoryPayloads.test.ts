@@ -75,6 +75,7 @@ async function setup() {
       return rec;
     }
     if (key === 'social.get_kudos' || key === 'social.add_kudos' || key === 'social.remove_kudos') return [];
+    if (key === 'sharing.get_sharing_info') return [{ agent, enabled: false, private_profile: false }];
     throw new Error(`unexpected call ${key}`);
   }) as never);
   return { repo, recorded };

@@ -27,7 +27,8 @@ from whom, by which mechanism, and what is **not** protected.
 |---|---|---|---|
 | Public activity summaries | Author source chain + DHT (`PublicActivity`, 2 index links) | Content **public** to every network member, forever (copies cannot be recalled) | Explicit confirmation (`confirm_public`, `TM_ERR:CONFIRMATION_REQUIRED`); `buildPublicationPayload` strips/masks; integrity validation of fields and authorship |
 | Private summaries | Author source chain only (`PrivateActivity`, private entry) | Content not published; **action metadata public** (see §4) | Private entry type; no links ever point at it |
-| Followers-only | As private summary (`visibility: followers`) | Same as private. Never published | **Fails closed** (`restricted_unavailable`, §9) |
+| Followers-only | As private summary (`visibility: followers`), plus an encrypted copy in the `sharing` network when that is on | Ciphertext, rounded size and timing public; content readable by approved followers, also after removal | Explicit confirmation (`confirmFollowers`); same sanitiser and guard before encryption; **fails closed** (§9) |
+| Full profile while private | Encrypted copy in the `sharing` network; public profile holds the name only | As above; earlier public versions cannot be recalled | Sealed before the public one is overwritten; nothing is saved if the setting cannot be read |
 | Club-only | As private summary (`visibility: club`, `club_hash`) | Same as private. Never published | **Fails closed** (§9) |
 | Raw GPS tracks | Device-local Personal Data Vault (IndexedDB `trailmesh_net_vault_v1::…`) | None | Never in entries/links/signals/logs (`assertSafeOutgoingPayload`); optional AES-GCM at rest |
 | Heart-rate samples | Vault (inside `rawGpsTrack` points) | None (only the optional aggregate `avg_heart_rate_bpm` is in summaries) | As raw GPS; `hideBiometrics` removes the aggregate too |
@@ -183,21 +184,20 @@ can be hidden in v1; users are told that "private" means *content* privacy.
   with a warning; never keys, passphrases, salts, verifiers or ciphertext; lists items it
   could not decrypt in `lockedItems`.
 
-## 9. Restricted sharing (followers / club) — fails closed
+## 9. Restricted sharing (followers / club)
 
-`followers` and `club` are stored as `PrivateActivity` with the requested visibility and
-reported as `restricted_unavailable`; they are **never** published or downgraded to public.
-Evaluated mechanisms for a future phase, and why none ships now:
+`followers` and `club` are stored as `PrivateActivity` with the requested visibility and are
+**never** published or downgraded to public.
 
-| Mechanism | Sketch | Why not now |
-|---|---|---|
-| Recipient-specific encryption (`ed_25519_x_salsa20_poly1305_encrypt`, X25519 from Lair) | Encrypt the summary per follower; publish ciphertexts or send them | O(followers) ciphertexts per activity; ciphertext entries are public (size/timing/recipient metadata leak); revocation impossible for already-delivered copies; key-conversion and Lair API need verification against 0.7.2 |
-| Group key per audience + rotation | One symmetric key per follower set/club, distributed by the above; rotate on unfollow/leave | Key distribution, rotation and forward secrecy need careful protocol design and multi-device support; a departed member keeps old keys |
-| Cloned club DNAs (membrane proof per club) | Club content lives in a separate network whose membrane admits members | Membrane proofs need an issuer (club admin) and revocation; members still copy data; adds cell management to the UI |
-| Authenticated P2P delivery (`send_remote_signal` / `call_remote` with cap grants) | Deliver summaries directly to online followers, stored privately by them | Requires both online; no persistence/retry; recipients' copies are uncontrollable |
+- **Followers:** once the athlete turns sharing on and confirms, the `sharing` network also carries
+  an encrypted copy of the sanitised summary for approved followers (a group key per audience, sealed
+  to each follower, replaced when one is removed). Design, public metadata and limits:
+  `docs/PRIVATE_SHARING.md`. **It has not had an outside security review.** With sharing off, or if
+  sealing fails, the activity stays private and is reported as `restricted_unavailable`.
+- **Club:** fails closed (`restricted_unavailable`). A cloned club DNA with membrane proofs would
+  need an issuer and revocation, and members would still copy data.
 
-All of them leave copies with recipients forever; a design review and threat analysis is
-required before enabling any of them.
+Anyone who could open a record may keep it forever, including followers removed later.
 
 ## 10. Malicious peers: what validation enforces
 

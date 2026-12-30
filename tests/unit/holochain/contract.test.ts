@@ -5,14 +5,17 @@
 import fs from 'fs';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
-import { UI_CALLABLE_FUNCTIONS, COORDINATOR_ZOMES, LIMITS } from '../../../src/holochain/contract';
+import { UI_CALLABLE_FUNCTIONS, SHARING_CALLABLE_FUNCTIONS, SHARING_ZOME, COORDINATOR_ZOMES, LIMITS } from '../../../src/holochain/contract';
 import { sanitisedSummaryToWire } from '../../../src/holochain/mappers';
+import { SEALED_BOUNDS } from '../../../src/holochain/sealedContent';
 
 const root = path.resolve(__dirname, '../../..');
 const apiRs = fs.readFileSync(path.join(root, 'crates/trailmesh_api/src/lib.rs'), 'utf8');
 const integrityDir = path.join(root, 'dnas/trailmesh/zomes/integrity/trailmesh_integrity/src');
 const activityRs = fs.readFileSync(path.join(integrityDir, 'activity.rs'), 'utf8');
 const typesRs = fs.readFileSync(path.join(integrityDir, 'types.rs'), 'utf8');
+
+const sharingRs = fs.readFileSync(path.join(root, 'dnas/sharing/zomes/coordinator/sharing/src/lib.rs'), 'utf8');
 
 function rustUiCallable(): Array<[string, string]> {
   const block = /UI_CALLABLE_FUNCTIONS[^=]*=\s*&\[([\s\S]*?)\];/.exec(apiRs);
@@ -43,6 +46,27 @@ describe('UI_CALLABLE_FUNCTIONS contract', () => {
     expect(new Set(keys).size).toBe(keys.length);
     for (const [z] of UI_CALLABLE_FUNCTIONS) expect(COORDINATOR_ZOMES).toContain(z);
     expect(keys.some((k) => k.startsWith('trailmesh_integrity.'))).toBe(false);
+  });
+});
+
+describe('SHARING_CALLABLE_FUNCTIONS contract', () => {
+  it('lists every function of the sharing coordinator and no test-only probe', () => {
+    const released = sharingRs.split('mod probe {')[0];
+    const rust = [...released.matchAll(/#\[hdk_extern\]\s*pub fn ([a-z_]+)/g)].map((m) => m[1]).sort();
+    expect(rust.length).toBeGreaterThan(10);
+    expect(rust.some((f) => f.startsWith('probe_'))).toBe(false);
+    expect(SHARING_CALLABLE_FUNCTIONS.map(([, f]) => f).sort()).toEqual(rust);
+    expect(SHARING_CALLABLE_FUNCTIONS.every(([z]) => z === SHARING_ZOME)).toBe(true);
+    expect(COORDINATOR_ZOMES as readonly string[]).not.toContain(SHARING_ZOME); // calls are routed by zome name
+  });
+  it('field sets of the sharing inputs and views', () => {
+    expect(rustStructFields(sharingRs, 'PublishInput').sort()).toEqual(['body', 'kind', 'reference']);
+    expect(rustStructFields(sharingRs, 'ListSealedInput').sort()).toEqual(['kind', 'limit', 'owner']);
+    expect(rustStructFields(sharingRs, 'SealedView').sort()).toEqual(['created_at', 'entry_hash', 'epoch', 'opened', 'record']);
+    expect(rustStructFields(sharingRs, 'SharingInfo').sort()).toEqual(['agent', 'enabled', 'private_profile']);
+  });
+  it('bounds for opened content equal the public ones', () => {
+    for (const [name, value] of Object.entries(SEALED_BOUNDS)) expect(value, name).toBe(rustConst(name));
   });
 });
 

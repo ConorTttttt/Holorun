@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Compass, MapPin, Milestone, UserCheck, UserPlus, Users } from 'lucide-react';
+import { Compass, MapPin, Milestone, Users } from 'lucide-react';
 import {
   formatDistance,
   formatElevation,
@@ -12,6 +12,7 @@ import { userSafeMessage } from '../holochain/errors';
 import { useApp } from '../repositories/AppContext';
 import { HolochainDisconnectedState } from '../components/HolochainDisconnectedState';
 import { RoutePolylineSvg } from '../components/RoutePolylineSvg';
+import { FollowLabel, followToast } from '../components/FollowLabel';
 import { SportIcon } from '../components/SportIcon';
 
 export function ExplorePage() {
@@ -29,6 +30,7 @@ export function ExplorePage() {
   const [routes, setRoutes] = useState<FeedItem[]>([]);
   const [profiles, setProfiles] = useState<Array<HolochainRecord<AthleteProfileEntry>>>([]);
   const [following, setFollowing] = useState<AgentPubKeyB64[]>([]);
+  const [requested, setRequested] = useState<AgentPubKeyB64[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const beginRequest = useRequestGuard();
@@ -46,14 +48,16 @@ export function ExplorePage() {
     setError(null);
     try {
       const agent = await repository.getCurrentAgent();
-      const [feed, allProfiles, followingAgents] = await Promise.all([
+      const [feed, allProfiles, followingAgents, requestedAgents] = await Promise.all([
         repository.getFeed('community'),
         repository.listProfiles(),
         repository.listFollowing(agent),
+        repository.listRequestedFollows(),
       ]);
       if (!isCurrent()) return;
       setProfiles(allProfiles);
       setFollowing(followingAgents);
+      setRequested(requestedAgents);
       setRoutes(
         feed
           .filter(
@@ -72,6 +76,7 @@ export function ExplorePage() {
     }
   }, [beginRequest, isNetwork, isRepositoryReady, repository]);
 
+  const requestedSet = useMemo(() => new Set<string>(requested), [requested]);
   const followingSet = useMemo(() => new Set<string>(following), [following]);
   const otherAthletes = useMemo(
     () => profiles.filter((p) => p.meta.author !== currentAgent),
@@ -81,8 +86,13 @@ export function ExplorePage() {
   const handleToggleFollow = async (agent: AgentPubKeyB64, name: string) => {
     try {
       const nowFollowing = await repository.toggleFollow(agent);
-      setFollowing((prev) => (nowFollowing ? [...prev, agent] : prev.filter((a) => a !== agent)));
-      showToast(nowFollowing ? `Following ${name}` : `Unfollowed ${name}`);
+      const [nextFollowing, nextRequested] = await Promise.all([
+        currentAgent ? repository.listFollowing(currentAgent) : Promise.resolve<AgentPubKeyB64[]>([]),
+        repository.listRequestedFollows(),
+      ]);
+      setFollowing(nextFollowing);
+      setRequested(nextRequested);
+      showToast(followToast(name, nowFollowing, nextFollowing.includes(agent)));
     } catch (err) {
       showToast(userSafeMessage(err, 'Unable to update follow status.'));
     }
@@ -205,6 +215,7 @@ export function ExplorePage() {
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
               {otherAthletes.map((p) => {
                 const isFollowing = followingSet.has(p.meta.author);
+                const isRequested = !isFollowing && requestedSet.has(p.meta.author);
                 return (
                   <div
                     key={p.meta.author}
@@ -223,20 +234,16 @@ export function ExplorePage() {
                     <button
                       type="button"
                       data-testid="follow-button"
-                      aria-pressed={isFollowing}
+                      aria-pressed={isFollowing || isRequested}
+                      title={isRequested ? 'Waiting for approval. Click to withdraw your request.' : undefined}
                       onClick={() => void handleToggleFollow(p.meta.author, p.entry.displayName)}
                       className={`inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-medium cursor-pointer ${
-                        isFollowing
+                        isFollowing || isRequested
                           ? 'border-[#2DD4BF]/50 bg-[#2DD4BF]/10 text-[#0F766E] dark:text-[#2DD4BF]'
                           : 'border-[#CBD5E1] dark:border-[#25313D] text-[#0F172A] dark:text-[#F1F5F9]'
                       }`}
                     >
-                      {isFollowing ? (
-                        <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                      ) : (
-                        <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                      {isFollowing ? 'Following' : 'Follow'}
+                      <FollowLabel following={isFollowing} requested={isRequested} />
                     </button>
                   </div>
                 );

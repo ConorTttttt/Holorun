@@ -24,6 +24,8 @@ import type { NetworkErrorCode, RuntimeConnectionState } from '../domain/types';
 import {
   INSTALLED_APP_ID,
   ROLE_NAME,
+  SHARING_ROLE_NAME,
+  SHARING_ZOME,
   type ZomeFunctionKey,
   type ZomeInput,
   type ZomeOutput,
@@ -91,17 +93,22 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return true;
 }
 
-/** Checks the installed app exposes the expected role with the session's cell. */
-export function checkAppInfo(appInfo: AppInfo | null | undefined, session: Pick<RuntimeSession, 'cellId'>): NetworkErrorCode | null {
+/** Checks the installed app exposes both roles with exactly the session's cells. */
+export function checkAppInfo(appInfo: AppInfo | null | undefined, session: Pick<RuntimeSession, 'cellId' | 'sharing'>): NetworkErrorCode | null {
   if (!appInfo) return 'APP_NOT_INSTALLED';
   if (appInfo.installed_app_id !== INSTALLED_APP_ID) return 'INCOMPATIBLE_APP';
   if (appInfo.status?.type !== 'enabled') return 'APP_NOT_INSTALLED';
-  const cells = appInfo.cell_info?.[ROLE_NAME];
-  if (!Array.isArray(cells)) return 'INCOMPATIBLE_APP';
-  const provisioned = cells.find((c) => c.type === CellType.Provisioned);
-  if (!provisioned || provisioned.type !== CellType.Provisioned) return 'INCOMPATIBLE_APP';
-  const [dna, agent] = provisioned.value.cell_id;
-  if (!bytesEqual(dna, session.cellId[0]) || !bytesEqual(agent, session.cellId[1])) return 'INCOMPATIBLE_APP';
+  for (const [role, expected] of [
+    [ROLE_NAME, session.cellId],
+    [SHARING_ROLE_NAME, session.sharing.cellId],
+  ] as const) {
+    const cells = appInfo.cell_info?.[role];
+    if (!Array.isArray(cells)) return 'INCOMPATIBLE_APP';
+    const provisioned = cells.find((c) => c.type === CellType.Provisioned);
+    if (!provisioned || provisioned.type !== CellType.Provisioned) return 'INCOMPATIBLE_APP';
+    const [dna, agent] = provisioned.value.cell_id;
+    if (!bytesEqual(dna, expected[0]) || !bytesEqual(agent, expected[1])) return 'INCOMPATIBLE_APP';
+  }
   if (!bytesEqual(appInfo.agent_pub_key, session.cellId[1])) return 'INCOMPATIBLE_APP';
   return null;
 }
@@ -232,6 +239,7 @@ export class HolochainConnection {
       const session = await requestRuntimeSession(label, signingKey);
       if (gen !== this.generation) throw new TrailMeshNetworkError('NOT_CONNECTED');
       setSigningCredentials(session.cellId, { capSecret: session.capSecret, keyPair, signingKey });
+      setSigningCredentials(session.sharing.cellId, { capSecret: session.sharing.capSecret, keyPair, signingKey });
       ws = await withTimeout(
         AppWebsocket.connect({
           url: new URL(session.appWebsocketUrl),
@@ -374,10 +382,12 @@ export class HolochainConnection {
     }
     const gen = this.generation;
     const [zome_name, fn_name] = key.split('.') as [string, string];
+    // The sharing coordinator lives in its own cell; everything else is in the trailmesh cell.
+    const cell_id = zome_name === SHARING_ZOME ? session.sharing.cellId : session.cellId;
     let result: ZomeOutput<K>;
     try {
       result = await ws.callZome<ZomeOutput<K>>(
-        { cell_id: session.cellId, zome_name, fn_name, payload },
+        { cell_id, zome_name, fn_name, payload },
         ZOME_CALL_TIMEOUT_MS,
       );
     } catch (raw) {

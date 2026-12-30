@@ -22,7 +22,7 @@ import { maskRouteToSegments } from '../domain/privacyZones';
 import { useApp } from '../repositories/AppContext';
 import { getEntrySyncStatus } from './syncStatus';
 import { PublishConfirmDialog, type VisibilityDialogKind } from './PublishConfirmDialog';
-import { requiredVisibilityDialog } from './visibilityDialog';
+import { requiredVisibilityDialog, restrictedOutcome, wasPublishedPublicly } from './visibilityDialog';
 import { RestrictedSharingNotice } from './RestrictedSharingNotice';
 import { userSafeMessage } from '../holochain/errors';
 
@@ -42,6 +42,7 @@ export function ActivityFormModal() {
     activeDemoHub,
     showToast,
     backendMode,
+    followerSharing,
     developerMode,
     isRepositoryReady,
   } = useApp();
@@ -127,7 +128,12 @@ export function ActivityFormModal() {
 
   const showPowerField = isCyclingSport(activityType) || activityType === 'other';
   const cadenceUnit = getCadenceUnit(activityType);
-  const syncPreview = getEntrySyncStatus({ visibility }, backendMode);
+  const followerSharingOn = followerSharing?.enabled ?? false;
+  const willShare = visibility === 'followers' && followerSharingOn;
+  const syncPreview = getEntrySyncStatus(
+    { visibility, sharingStatus: willShare ? 'shared_followers' : undefined },
+    backendMode,
+  );
 
   const validate = (): boolean => {
     const nextErrors: Record<string, string> = {};
@@ -236,12 +242,13 @@ export function ActivityFormModal() {
           editedTotals: prev.editedTotals || (hasRecordedGps && totalsChanged) || undefined,
         };
         const run = async (confirmed: boolean) => {
-          await repository.updateActivity(hash, patch, {
+          const saved = await repository.updateActivity(hash, patch, {
             confirmPublic: confirmed && visibility === 'public',
+            confirmFollowers: confirmed && visibility === 'followers',
           });
-          showToast(savedMessage(visibility, true));
+          showToast(savedMessage(saved.entry, true));
         };
-        const dialog = requiredVisibilityDialog(backendMode, prev, visibility);
+        const dialog = requiredVisibilityDialog(backendMode, prev, visibility, followerSharingOn);
         if (dialog) {
           setPendingSave({ kind: dialog, entry: { ...prev, ...patch }, run });
           return;
@@ -312,12 +319,13 @@ export function ActivityFormModal() {
         };
 
         const run = async (confirmed: boolean) => {
-          await repository.createActivity(entry, privateData, {
+          const saved = await repository.createActivity(entry, privateData, {
             confirmPublic: confirmed && visibility === 'public',
+            confirmFollowers: confirmed && visibility === 'followers',
           });
-          showToast(savedMessage(visibility, false));
+          showToast(savedMessage(saved.entry, false));
         };
-        const dialog = requiredVisibilityDialog(backendMode, null, visibility);
+        const dialog = requiredVisibilityDialog(backendMode, null, visibility, followerSharingOn);
         if (dialog) {
           setPendingSave({ kind: dialog, entry, privateData, run });
           return;
@@ -333,11 +341,12 @@ export function ActivityFormModal() {
     }
   };
 
-  const savedMessage = (vis: ActivityVisibility, isUpdate: boolean): string => {
+  const savedMessage = (saved: ActivityEntry, isUpdate: boolean): string => {
+    const vis = saved.visibility;
     if (backendMode === 'holochain_network') {
       if (vis === 'public') return isUpdate ? 'Public activity updated on the network.' : 'Activity published to the network.';
       if (vis === 'followers' || vis === 'club') {
-        return `${vis === 'club' ? 'Club' : 'Followers'} sharing is not available yet — saved as a private activity.`;
+        return restrictedOutcome(saved);
       }
       return isUpdate ? 'Private activity updated.' : 'Private activity saved to your source chain.';
     }
@@ -404,6 +413,7 @@ export function ActivityFormModal() {
         entry={pendingSave?.entry ?? null}
         privateData={pendingSave?.privateData}
         busy={isSubmitting}
+        wasPublished={wasPublishedPublicly(editingActivity?.entry ?? null)}
         onConfirm={() => void confirmPendingSave()}
         onCancel={() => setPendingSave(null)}
       />
@@ -708,7 +718,9 @@ export function ActivityFormModal() {
                 {backendMode === 'holochain_network'
                   ? visibility === 'public'
                     ? ' — a sanitised summary is published; raw GPS and sensor samples stay on this device.'
-                    : ' — stored as a private entry on your source chain; nothing is shared.'
+                    : willShare
+                      ? ' — a sanitised summary is shared; raw GPS and sensor samples stay on this device.'
+                      : ' — stored as a private entry on your source chain; nothing is shared.'
                   : visibility === 'private'
                     ? ' — stays exclusively on your device.'
                     : ' — summary can be viewed in feeds while your private fitness data stays local.'}
@@ -717,6 +729,7 @@ export function ActivityFormModal() {
                 visibility={visibility}
                 backendMode={backendMode}
                 wasPublished={editingActivity?.entry.sharingStatus === 'published'}
+                followerSharingOn={followerSharingOn}
               />
             </div>
 

@@ -132,13 +132,28 @@ export interface ActivityEntry {
   hideMap?: boolean;
   /**
    * Holochain Network Mode only (v0.3): how this record is actually stored.
-   * `restricted_unavailable` = followers/club requested but restricted sharing is
-   * not implemented, so the record is kept private (fail closed).
+   * `shared_followers` = private record with an encrypted copy for approved followers.
+   * `restricted_unavailable` = followers/club requested but not shared with anyone (follower
+   * sharing is off or failed; club sharing is not implemented): kept private (fail closed).
    */
   sharingStatus?: SharingStatus;
 }
 
-export type SharingStatus = 'published' | 'private' | 'restricted_unavailable';
+export type SharingStatus = 'published' | 'shared_followers' | 'private' | 'restricted_unavailable';
+
+/** Network Mode: this athlete's own private-sharing settings. */
+export interface FollowerSharingStatus {
+  /** Follower sharing was turned on, so requests can be received and approved. */
+  enabled: boolean;
+  privateProfile: boolean;
+}
+
+/** Someone asking for private access. */
+export interface FollowRequest {
+  request: ActionHashB64;
+  requester: AgentPubKeyB64;
+  requestedAt: number;
+}
 
 /**
  * Local-only raw telemetry store keyed by `originalActionHash`.

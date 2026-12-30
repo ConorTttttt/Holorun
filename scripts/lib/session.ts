@@ -19,6 +19,8 @@ import {
 
 export const APP_ID = "trailmesh";
 export const ROLE_NAME = "trailmesh";
+/** Private profiles and followers-only activities (docs/PRIVATE_SHARING.md). */
+export const SHARING_ROLE_NAME = "sharing";
 export const SESSION_GRANT_TAG = "trailmesh-dev-session";
 export const TOKEN_EXPIRY_SECONDS = 30;
 
@@ -43,11 +45,11 @@ export function provisionedCellId(info: AppInfo, role = ROLE_NAME): CellId {
   return cell.value.cell_id;
 }
 
-export async function findCellId(admin: AdminWebsocket, appId: InstalledAppId = APP_ID): Promise<CellId> {
+export async function findCellId(admin: AdminWebsocket, appId: InstalledAppId = APP_ID, role = ROLE_NAME): Promise<CellId> {
   const apps = await admin.listApps({});
   const info = apps.find((a) => a.installed_app_id === appId);
   if (!info) throw new Error(`app "${appId}" is not installed`);
-  return provisionedCellId(info);
+  return provisionedCellId(info, role);
 }
 
 /**

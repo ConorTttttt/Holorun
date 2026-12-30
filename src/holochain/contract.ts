@@ -20,6 +20,10 @@ export type WireTimestamp = number;
 
 export const INSTALLED_APP_ID = 'trailmesh' as const;
 export const ROLE_NAME = 'trailmesh' as const;
+/** Second role: encrypted sharing with approved followers (docs/PRIVATE_SHARING.md). */
+export const SHARING_ROLE_NAME = 'sharing' as const;
+/** The only coordinator zome of the `sharing` role. No trailmesh coordinator may use this name. */
+export const SHARING_ZOME = 'sharing' as const;
 export const DNA_NAME = 'trailmesh' as const;
 export const INTEGRITY_ZOME_NAME = 'trailmesh_integrity' as const;
 
@@ -81,6 +85,30 @@ export const UI_CALLABLE_FUNCTIONS: ReadonlyArray<readonly [zome: string, fn: st
   ['clubs', 'list_club_members'],
   ['clubs', 'list_my_clubs'],
   ['clubs', 'get_club_feed'],
+] as const;
+
+/**
+ * Functions of the `sharing` role's only coordinator the UI may call. Granted with a separate
+ * capability on the sharing cell. A unit test checks each one exists in the Rust source and that
+ * no test-only `probe_` function is listed.
+ */
+export const SHARING_CALLABLE_FUNCTIONS: ReadonlyArray<readonly [zome: string, fn: string]> = [
+  ['sharing', 'enable_sharing'],
+  ['sharing', 'set_private_profile'],
+  ['sharing', 'get_sharing_info'],
+  ['sharing', 'request_access'],
+  ['sharing', 'withdraw_request'],
+  ['sharing', 'list_my_access'],
+  ['sharing', 'list_requests'],
+  ['sharing', 'approve_request'],
+  ['sharing', 'dismiss_request'],
+  ['sharing', 'remove_follower'],
+  ['sharing', 'list_followers'],
+  ['sharing', 'collect_keys'],
+  ['sharing', 'publish_sealed'],
+  ['sharing', 'withdraw_sealed'],
+  ['sharing', 'list_published'],
+  ['sharing', 'list_sealed'],
 ] as const;
 
 /** Bounds enforced server-side (API contract §7, §10). */
@@ -287,6 +315,49 @@ export interface WireFeedInput {
   limit: number;
 }
 
+// ------------------------------------------------------------- sharing role ---
+
+export type WireSealedKind = 'profile' | 'activity';
+
+export interface WireSharingInfo {
+  agent: WireAgentPubKey;
+  enabled: boolean;
+  private_profile: boolean;
+}
+
+export interface WireSharingAccess {
+  owner: WireAgentPubKey;
+  /** Approved at least once; the owner may have removed this agent since. */
+  approved: boolean;
+}
+
+export interface WireSharingRequest {
+  request: WireActionHash;
+  requester: WireAgentPubKey;
+  requested_at: WireTimestamp;
+}
+
+export interface WirePublishSealedInput {
+  kind: WireSealedKind;
+  reference: Uint8Array;
+  body: Uint8Array;
+}
+
+export interface WireListSealedInput {
+  owner: WireAgentPubKey;
+  kind: WireSealedKind;
+  limit: number;
+}
+
+export interface WireSealedView {
+  record: WireActionHash;
+  entry_hash: WireHash;
+  created_at: WireTimestamp;
+  epoch: number;
+  /** Null when this agent holds no key for it. Content is untrusted (`sealedContent.ts`). */
+  opened: { kind: WireSealedKind; body: Uint8Array } | null;
+}
+
 export interface WireClubRecord {
   meta: WireRecordMeta;
   club: WireClub;
@@ -356,6 +427,22 @@ export interface ZomeFunctionMap {
   'clubs.list_club_members': [WireActionHash, WireAgentPubKey[]];
   'clubs.list_my_clubs': [null, WireClubRecord[]];
   'clubs.get_club_feed': [WireClubFeedInput, WireActivityRecord[]];
+  'sharing.enable_sharing': [null, null];
+  'sharing.set_private_profile': [boolean, null];
+  'sharing.get_sharing_info': [WireAgentPubKey[], WireSharingInfo[]];
+  'sharing.request_access': [WireAgentPubKey, WireActionHash];
+  'sharing.withdraw_request': [WireAgentPubKey, null];
+  'sharing.list_my_access': [null, WireSharingAccess[]];
+  'sharing.list_requests': [null, WireSharingRequest[]];
+  'sharing.approve_request': [WireActionHash, null];
+  'sharing.dismiss_request': [WireActionHash, null];
+  'sharing.remove_follower': [WireAgentPubKey, null];
+  'sharing.list_followers': [null, WireAgentPubKey[]];
+  'sharing.collect_keys': [WireAgentPubKey, number];
+  'sharing.publish_sealed': [WirePublishSealedInput, WireActionHash];
+  'sharing.withdraw_sealed': [Uint8Array, null];
+  'sharing.list_published': [null, Uint8Array[]];
+  'sharing.list_sealed': [WireListSealedInput, WireSealedView[]];
 }
 
 export type ZomeFunctionKey = keyof ZomeFunctionMap;

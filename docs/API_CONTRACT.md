@@ -111,8 +111,10 @@ No link ever points at, or is based on, a **private** entry.
 | `followers` | `PrivateActivity` (`visibility: followers`) | action metadata only | `restricted_unavailable` |
 | `club` | `PrivateActivity` (`visibility: club`) | action metadata only | `restricted_unavailable` |
 
-Restricted sharing is **not implemented** in this release: `followers`/`club` fail closed and
-are never published. `create_activity`/`update_activity` with `public` and
+`followers`/`club` content is never published by these zomes. For `followers`, the UI reports
+`shared_followers` instead when the separate `sharing` role holds an encrypted copy for approved
+followers (`docs/PRIVATE_SHARING.md`, functions in `SHARING_CALLABLE_FUNCTIONS`); `club` always
+fails closed. `create_activity`/`update_activity` with `public` and
 `confirm_public: false` → `TM_ERR:CONFIRMATION_REQUIRED`.
 
 Changing the visibility class (public ↔ non-public) deletes the old record (withdrawing its

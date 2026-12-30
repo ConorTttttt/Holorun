@@ -6,8 +6,8 @@ chain and a shared DHT. There is no central server or database. Raw GPS and sens
 in an on-device vault; only sanitised, explicitly confirmed summaries are published.
 
 > Status: development build. The local three-agent network, tests and UI integration work;
-> packaging for end users (Launcher/Kangaroo) and restricted (followers/club) sharing are
-> not implemented yet. See `docs/IMPLEMENTATION_STATUS.md`.
+> packaging for end users (Launcher/Kangaroo) and club-only sharing are not implemented yet, and
+> followers-only sharing has not had a security review. See `docs/IMPLEMENTATION_STATUS.md`.
 
 ## Requirements
 - Rust 1.97.0 with `wasm32-unknown-unknown` (pinned in `rust-toolchain.toml`)

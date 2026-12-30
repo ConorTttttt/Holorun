@@ -33,7 +33,7 @@ Source chains (each agent) + DHT (public entries, links, action metadata) ⇄ ot
 |---|---|---|
 | D1 | One integrity zome, four coordinators | Cross-type validation (kudos/comments must target a `PublicActivity`) compares entry types within one `EntryTypes` enum; single DNA-hash change point. The suggested four integrity zomes would need cross-zome index lookups in validation. |
 | D2 | Public and private activities are **different entry types** | A visibility field on a public entry is not confidentiality. `PrivateActivity` is a private entry: content stays on the author's chain; only action metadata is published. |
-| D3 | `followers`/`club` fail closed | No restricted-sharing mechanism (recipient encryption, group keys, rotation) could be demonstrated and tested in this phase. Stored private, labelled `restricted_unavailable`, never downgraded to public. |
+| D3 | `followers` shared only as ciphertext in a second DNA; `club` fails closed | Content is encrypted for approved followers in the `sharing` role (`docs/PRIVATE_SHARING.md`), so the TrailMesh DNA hash does not change. Without it the activity is stored private and labelled `restricted_unavailable`. Never downgraded to public. |
 | D4 | Raw telemetry never on the chain | Raw GPS/HR/power/cadence and original files stay in the device-local Personal Data Vault (IndexedDB, optional AES-GCM), isolated per DNA + agent and separate from demo data. Private entries are not backups and would still expose size/timing metadata. |
 | D5 | Identity = original Create hash; updates always reference it | Deterministic latest-version rule `(timestamp, action hash)`; optimistic concurrency with `previous_action_hash`. |
 | D6 | Visibility-class change = replace | Entry type cannot change on update; the old record is deleted (links withdrawn), a new one created; the UI follows a local redirect. Previously published content may remain with peers (documented). |
@@ -51,7 +51,8 @@ publication dialog (`confirmPublic`) → `assertSafeOutgoingPayload` → `activi
 → `PublicActivity` + `AgentToPublicActivities` + `ActivityDayBucket` links → integrity validation
 on every authority.
 
-**Private / restricted:** same sanitiser (limits) → `PrivateActivity` private entry, no links.
+**Private / restricted:** same sanitiser (limits) → `PrivateActivity` private entry, no links. Followers-only with
+sharing on: also `sharing.publish_sealed` after confirmation and the outgoing guard.
 
 **Read:** feeds via `list_my_activities` (source chain), `get_following_feed` (follow links →
 author links), `list_recent_public_activities` (day buckets) → batch social summaries + profiles.
@@ -72,7 +73,6 @@ writes to another agent's source chain. Counts are deduplicated per author.
 
 ## 5. Scalability and extension points
 Day buckets can be refined (per sport/region), shards increased via a new DNA version; clubs
-can graduate to cloned DNAs (`clone_limit`) for membrane-controlled networks; restricted sharing
-can be added as encrypted envelope entries addressed to recipients' X25519 keys with group-key
-rotation; segments/leaderboards/routes would be new public entry types indexed like activities.
+can graduate to cloned DNAs (`clone_limit`) for membrane-controlled networks;
+segments/leaderboards/routes would be new public entry types indexed like activities.
 See the roadmap in `IMPLEMENTATION_STATUS.md`.

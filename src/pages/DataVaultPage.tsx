@@ -38,7 +38,7 @@ import { useApp } from '../repositories/AppContext';
 import { getEntrySyncStatus } from '../components/syncStatus';
 import { useRequestGuard } from '../components/useRequestGuard';
 import { PublishConfirmDialog, type VisibilityDialogKind } from '../components/PublishConfirmDialog';
-import { requiredVisibilityDialog } from '../components/visibilityDialog';
+import { requiredVisibilityDialog, restrictedOutcome, wasPublishedPublicly } from '../components/visibilityDialog';
 import { userSafeMessage } from '../holochain/errors';
 import { HolochainDisconnectedState } from '../components/HolochainDisconnectedState';
 import { PrivacyZonesManager } from '../components/PrivacyZonesManager';
@@ -87,6 +87,7 @@ export function DataVaultPage() {
   const {
     repository,
     backendMode,
+    followerSharing,
     isRepositoryReady,
     networkStatus,
     unit,
@@ -221,24 +222,25 @@ export function DataVaultPage() {
     const wasShared = isNetwork
       ? record.entry.sharingStatus === 'published'
       : record.entry.visibility !== 'private';
-    const dialog = requiredVisibilityDialog(backendMode, record.entry, nextVis);
+    const dialog = requiredVisibilityDialog(backendMode, record.entry, nextVis, followerSharing?.enabled);
     if (dialog && !confirmed) {
       setPendingVisibility({ record, nextVis, kind: dialog });
       return;
     }
     try {
-      await repository.updateActivity(
+      const updated = await repository.updateActivity(
         record.meta.originalActionHash,
         { visibility: nextVis },
-        { confirmPublic: nextVis === 'public' && confirmed },
+        {
+          confirmPublic: nextVis === 'public' && confirmed,
+          confirmFollowers: nextVis === 'followers' && confirmed,
+        },
       );
       if (isNetwork && (nextVis === 'followers' || nextVis === 'club')) {
-        showToast(
-          `${getVisibilityLabel(nextVis)} sharing is not available yet — "${record.entry.title}" is kept private.`,
-        );
+        showToast(`"${record.entry.title}": ${restrictedOutcome(updated.entry)}`);
         if (wasShared) {
           setRetractionNotice(
-            `"${record.entry.title}" was withdrawn from public feeds and is now private. Peers that already received the public summary may keep a copy.`,
+            `"${record.entry.title}" was withdrawn from public feeds. Peers that already received the public summary may keep a copy.`,
           );
         }
         return;
@@ -352,6 +354,7 @@ export function DataVaultPage() {
         kind={pendingVisibility?.kind ?? 'publish'}
         entry={pendingVisibility ? { ...pendingVisibility.record.entry, visibility: pendingVisibility.nextVis } : null}
         busy={visibilityBusy}
+        wasPublished={wasPublishedPublicly(pendingVisibility?.record.entry ?? null)}
         onConfirm={() => void confirmPendingVisibility()}
         onCancel={() => setPendingVisibility(null)}
       />
