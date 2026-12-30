@@ -108,6 +108,8 @@ export function ActivityDetailPage() {
     selectedActivityHash,
     currentAgent,
     theme,
+    onlineMaps,
+    setOnlineMaps,
     unit,
     dataVersion,
     navigate,
@@ -115,6 +117,7 @@ export function ActivityDetailPage() {
     showToast,
     holochainRepository,
   } = useApp();
+  const enableOnlineMaps = useCallback(() => setOnlineMaps(true), [setOnlineMaps]);
 
   const [record, setRecord] = useState<HolochainRecord<ActivityEntry> | null>(null);
   const [privateData, setPrivateData] = useState<PrivateActivityData | undefined>(undefined);
@@ -897,6 +900,8 @@ export function ActivityDetailPage() {
                 coordinates={overviewMapCoordinates}
                 segments={overviewMapSegments}
                 theme={theme}
+                onlineMaps={onlineMaps}
+                onEnableOnlineMaps={enableOnlineMaps}
                 viewLabel={
                   canToggleMapPrivacy
                     ? mapViewMode === 'public'
@@ -1111,6 +1116,8 @@ export function ActivityDetailPage() {
                 coordinates={analysisMapCoordinates}
                 segments={analysisMapSegments}
                 theme={theme}
+                onlineMaps={onlineMaps}
+                onEnableOnlineMaps={enableOnlineMaps}
                 highlightedCoord={highlightedCoord}
                 heightClass="h-[220px] sm:h-[260px]"
                 viewLabel="Synced with charts"

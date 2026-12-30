@@ -14,6 +14,7 @@ import type {
 } from '../domain/types';
 import { isTrailMeshNetworkError, userSafeMessage } from '../holochain/errors';
 import { fetchRuntimeAgents, isValidAgentLabel } from '../holochain/session';
+import { ONLINE_MAPS_STORAGE_KEY, readOnlineMapsConsent } from '../components/basemap';
 import type { FitnessRepository } from './FitnessRepository';
 import { HolochainFitnessRepository } from './HolochainFitnessRepository';
 import { LocalFitnessRepository } from './LocalFitnessRepository';
@@ -59,6 +60,9 @@ interface AppContextValue {
 
   theme: ThemeMode;
   toggleTheme: () => void;
+  /** Opt-in for map images from the online tile server; off by default (finding M1). */
+  onlineMaps: boolean;
+  setOnlineMaps: (enabled: boolean) => void;
   unit: UnitPreference;
   toggleUnit: () => Promise<void>;
   developerMode: boolean;
@@ -125,6 +129,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [developerMode, setDeveloperModeState] = useState<boolean>(() => {
     return window.localStorage.getItem(DEV_MODE_STORAGE_KEY) === 'true';
   });
+
+  const [onlineMaps, setOnlineMapsState] = useState<boolean>(() =>
+    readOnlineMapsConsent(window.localStorage),
+  );
 
   const [unitFallback, setUnitFallback] = useState<UnitPreference>('metric');
   const [networkStatus, setNetworkStatus] = useState<NetworkStatus | null>(null);
@@ -319,6 +327,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
+  const setOnlineMaps = useCallback((enabled: boolean) => {
+    window.localStorage.setItem(ONLINE_MAPS_STORAGE_KEY, enabled ? 'true' : 'false');
+    setOnlineMapsState(enabled);
+  }, []);
+
   const setDeveloperMode = useCallback((enabled: boolean) => {
     window.localStorage.setItem(DEV_MODE_STORAGE_KEY, enabled ? 'true' : 'false');
     setDeveloperModeState(enabled);
@@ -414,6 +427,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       bootstrapError,
       theme,
       toggleTheme,
+      onlineMaps,
+      setOnlineMaps,
       unit,
       toggleUnit,
       developerMode,
@@ -458,6 +473,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       bootstrapError,
       theme,
       toggleTheme,
+      onlineMaps,
+      setOnlineMaps,
       unit,
       toggleUnit,
       developerMode,

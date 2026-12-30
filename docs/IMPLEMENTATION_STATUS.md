@@ -86,7 +86,8 @@ Details: `docs/TEST_REPORT.md`.
 - Actions (authorship, timing, entry type) of private entries are public metadata.
 - Deletion cannot erase copies held by other peers.
 - kitsune2 0.5.4's iroh endpoint binds UDP on 0.0.0.0 (no option).
-- Remote map tiles (M1).
+- Online map tiles are opt-in and off by default (M1); without them, privacy
+  zones are set by typing coordinates.
 - The production build has no conductor session broker: it needs a launcher (Holochain
   Launcher / Kangaroo) to provide app-websocket credentials. Not packaged.
 - Garmin/device sync is not implemented (not simulated).
@@ -95,7 +96,7 @@ Details: `docs/TEST_REPORT.md`.
 1. Restricted sharing: per-audience encryption (X25519 sealed boxes per follower) or a
    private club DNA (cloned cell with membrane proof); remove `restricted_unavailable`.
 2. Packaging: Kangaroo/Launcher webhapp, production session handling, signed releases.
-3. Offer opt-in or self-hosted map tiles (M1).
+3. Downloadable regional maps so browsing reveals no location (M1).
 4. Multi-agent club scenarios in Sweettest and real-process suites.
 5. Membrane proofs or rate limits against spam (L7); moderation tooling.
 6. Device import pipelines (FIT/TCX) beyond GPX; real device sync only with vendor APIs.
