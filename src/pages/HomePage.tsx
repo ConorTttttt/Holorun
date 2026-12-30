@@ -51,6 +51,7 @@ export function HomePage() {
     dataVersion,
     globalSearch,
     setGlobalSearch,
+    hiddenByAgent,
     navigate,
     openCreateActivityModal,
     showToast,
@@ -139,14 +140,14 @@ export function HomePage() {
 
   const suggestedAthletes = useMemo(() => {
     return profiles
-      .filter((p) => p.meta.author !== currentAgent)
+      .filter((p) => p.meta.author !== currentAgent && !hiddenByAgent.has(p.meta.author))
       .sort((a, b) => {
         const aFollowed = followingSet.has(a.meta.author) ? 1 : 0;
         const bFollowed = followingSet.has(b.meta.author) ? 1 : 0;
         return aFollowed - bFollowed;
       })
       .slice(0, 4);
-  }, [profiles, currentAgent, followingSet]);
+  }, [profiles, currentAgent, followingSet, hiddenByAgent]);
 
   const handleToggleFollow = async (targetAgent: AgentPubKeyB64) => {
     try {

@@ -229,6 +229,21 @@ export interface FollowLink {
   createdAt: number;
 }
 
+/**
+ * How an athlete is hidden on this device. `muted`: their activities stay out of feeds and
+ * Explore. `blocked`: their comments, kudos, profile and clubs are hidden as well.
+ */
+export type HideLevel = 'muted' | 'blocked';
+
+/** Device-local only; never sent to the network. */
+export interface HiddenAthlete {
+  agent: AgentPubKeyB64;
+  level: HideLevel;
+  /** Name when hidden, so the list stays readable without fetching their profile. */
+  displayName?: string;
+  hiddenAt: number;
+}
+
 export interface WeeklySportGoals {
   runningKm: number;
   cyclingKm: number;
@@ -366,7 +381,8 @@ export type RepositoryEventType =
   | 'vault_changed'
   | 'demo_reset'
   | 'network_changed'
-  | 'clubs_changed';
+  | 'clubs_changed'
+  | 'hidden_athletes_changed';
 
 export interface RepositoryEvent {
   type: RepositoryEventType;

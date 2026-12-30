@@ -6,6 +6,7 @@ import type {
   AthleteProfileEntry,
   BackendMode,
   DemoHubMetadata,
+  HiddenAthlete,
   HolochainRecord,
   NetworkErrorCode,
   NetworkStatus,
@@ -86,6 +87,17 @@ interface AppContextValue {
   openImportModal: () => void;
   closeImportModal: () => void;
 
+  /** Athletes muted or blocked on this device, keyed by agent. */
+  hiddenByAgent: ReadonlyMap<string, HiddenAthlete>;
+  muteAthlete: (agent: AgentPubKeyB64, name: string) => Promise<void>;
+  /** Removes a mute or a block. */
+  unhideAthlete: (agent: AgentPubKeyB64, name: string) => Promise<void>;
+  /** The athlete waiting in the block confirmation dialog. */
+  blockTarget: { agent: AgentPubKeyB64; name: string } | null;
+  requestBlockAthlete: (agent: AgentPubKeyB64, name: string) => void;
+  cancelBlockAthlete: () => void;
+  confirmBlockAthlete: () => Promise<void>;
+
   toastMessage: string | null;
   showToast: (message: string) => void;
   refreshContext: () => Promise<void>;
@@ -153,6 +165,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     null,
   );
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [hiddenByAgent, setHiddenByAgent] = useState<ReadonlyMap<string, HiddenAthlete>>(new Map());
+  const [blockTarget, setBlockTarget] = useState<AppContextValue['blockTarget']>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const repository: FitnessRepository =
@@ -402,6 +416,79 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     currentProfile === null &&
     !isBootstrapping;
 
+  useEffect(() => {
+    if (!isRepositoryReady) {
+      setHiddenByAgent(new Map());
+      setBlockTarget(null);
+      return;
+    }
+    let cancelled = false;
+    repository
+      .listHiddenAthletes()
+      .then((list) => {
+        if (!cancelled) setHiddenByAgent(new Map(list.map((a) => [a.agent, a])));
+      })
+      .catch(() => {
+        // Feeds read the same list and report the failure instead of showing hidden athletes.
+        if (!cancelled) setHiddenByAgent(new Map());
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [repository, isRepositoryReady, currentAgent, dataVersion]);
+
+  const muteAthlete = useCallback(
+    async (agent: AgentPubKeyB64, name: string) => {
+      try {
+        await repository.setAthleteHidden(agent, 'muted', name);
+        showToast(`Muted ${name}. You can undo this in Settings.`);
+      } catch (err) {
+        showToast(userSafeMessage(err, `Unable to mute ${name}.`));
+      }
+    },
+    [repository, showToast],
+  );
+
+  const unhideAthlete = useCallback(
+    async (agent: AgentPubKeyB64, name: string) => {
+      const wasBlocked = hiddenByAgent.get(agent)?.level === 'blocked';
+      try {
+        await repository.setAthleteHidden(agent, null);
+        showToast(
+          wasBlocked ? `Unblocked ${name}. Follow them again if you want to.` : `Unmuted ${name}.`,
+        );
+      } catch (err) {
+        showToast(userSafeMessage(err, `Unable to update ${name}.`));
+      }
+    },
+    [hiddenByAgent, repository, showToast],
+  );
+
+  const requestBlockAthlete = useCallback((agent: AgentPubKeyB64, name: string) => {
+    setBlockTarget({ agent, name });
+  }, []);
+  const cancelBlockAthlete = useCallback(() => setBlockTarget(null), []);
+
+  const confirmBlockAthlete = useCallback(async () => {
+    if (!blockTarget) return;
+    const { agent, name } = blockTarget;
+    try {
+      // Hide first: the block must hold even when the network cannot take the unfollow.
+      await repository.setAthleteHidden(agent, 'blocked', name);
+    } catch (err) {
+      showToast(userSafeMessage(err, `Unable to block ${name}.`));
+      return;
+    }
+    setBlockTarget(null);
+    try {
+      const following = await repository.listFollowing(await repository.getCurrentAgent());
+      if (following.includes(agent)) await repository.toggleFollow(agent);
+      showToast(`Blocked ${name}. You can undo this in Settings.`);
+    } catch {
+      showToast(`Blocked ${name}, but you may still follow them. To retry, unblock and block again.`);
+    }
+  }, [blockTarget, repository, showToast]);
+
   const value = useMemo<AppContextValue>(
     () => ({
       repository,
@@ -447,6 +534,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       importModalOpen,
       openImportModal,
       closeImportModal,
+      hiddenByAgent,
+      muteAthlete,
+      unhideAthlete,
+      blockTarget,
+      requestBlockAthlete,
+      cancelBlockAthlete,
+      confirmBlockAthlete,
       toastMessage,
       showToast,
       refreshContext: loadRepositoryContext,
@@ -492,6 +586,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       importModalOpen,
       openImportModal,
       closeImportModal,
+      hiddenByAgent,
+      muteAthlete,
+      unhideAthlete,
+      blockTarget,
+      requestBlockAthlete,
+      cancelBlockAthlete,
+      confirmBlockAthlete,
       toastMessage,
       showToast,
       loadRepositoryContext,

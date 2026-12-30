@@ -10,6 +10,8 @@ import type {
   DemoHubMetadata,
   FeedItem,
   GetStrategy,
+  HiddenAthlete,
+  HideLevel,
   HolochainRecord,
   KudosLink,
   NetworkStatus,
@@ -24,6 +26,7 @@ import type { FitnessRepository, PublishOptions } from './FitnessRepository';
 import { HolochainConnection, type ConnectionInfo } from '../holochain/connection';
 import {
   LIMITS,
+  type WireActivityPage,
   type WireActivityRecord,
   type WireActivityType,
   type WireGetStrategy,
@@ -58,10 +61,14 @@ import {
 } from '../privacy/publication';
 import { pickBodyStats, resolveHideBiometrics, type BodyStats } from '../privacy/bodyStats';
 import { assertSafeOutgoingPayload } from '../privacy/outgoingGuard';
+import { HiddenAthletesStore, HiddenLookup } from '../privacy/hiddenAthletes';
 
 const SIGNAL_COALESCE_MS = 250;
 const FEED_LIMIT = 50;
 const DISCOVERY_MAX_DAYS = 30;
+/** Extra pages fetched so one busy hidden athlete cannot empty a feed. */
+const MAX_FEED_PAGES = 5;
+const DAY_MICROS = 86_400_000_000;
 
 export interface PublicationPreview {
   summary: SanitisedSummary;
@@ -104,6 +111,7 @@ export class HolochainFitnessRepository implements FitnessRepository {
   private vault: VaultPort | null = null;
   private vaultKey: string | null = null;
   private vaultPromise: Promise<VaultPort> | null = null;
+  private hiddenStore: { key: string; store: Promise<HiddenAthletesStore> } | null = null;
   private observedRemoteAuthors = new Set<string>();
   private identityKey: string | null = null;
   private pendingSignalTypes = new Set<RepositoryEventType>();
@@ -315,6 +323,42 @@ export class HolochainFitnessRepository implements FitnessRepository {
   async previewPublication(entry: ActivityEntry, privateData?: PrivateActivityData): Promise<PublicationPreview> {
     const vault = await this.getVault();
     return this.buildSummary(vault, entry, privateData);
+  }
+
+  // ---------------------------------------------- mute and block (device-local) ---
+
+  private getHiddenStore(): Promise<HiddenAthletesStore> {
+    const { agent, dnaHash } = this.requireIdentity();
+    const key = `${dnaHash}|${agent}`;
+    if (this.hiddenStore?.key === key) return this.hiddenStore.store;
+    void this.hiddenStore?.store.then((s) => s.close()).catch(() => undefined);
+    const store = HiddenAthletesStore.open(key);
+    this.hiddenStore = { key, store };
+    store.catch(() => {
+      if (this.hiddenStore?.store === store) this.hiddenStore = null;
+    });
+    return store;
+  }
+
+  /** Read on every call, so a change made in another tab applies on the next load. */
+  private async hiddenLookup(): Promise<HiddenLookup> {
+    return new HiddenLookup(await this.listHiddenAthletes());
+  }
+
+  async listHiddenAthletes(): Promise<HiddenAthlete[]> {
+    return (await this.getHiddenStore()).list();
+  }
+
+  async setAthleteHidden(
+    agent: AgentPubKeyB64,
+    level: HideLevel | null,
+    displayName?: string,
+  ): Promise<void> {
+    if (agent === this.requireIdentity().agent) {
+      throw new TrailMeshNetworkError('INVALID_INPUT', 'You cannot mute or block yourself.');
+    }
+    await (await this.getHiddenStore()).set(agent, level, displayName);
+    this.emit('hidden_athletes_changed');
   }
 
   // --------------------------------------------------------------- identity ---
@@ -673,23 +717,50 @@ export class HolochainFitnessRepository implements FitnessRepository {
 
   // ------------------------------------------------------------------- feeds ---
 
+  /** Fetches older pages only when hiding athletes left the feed short. */
+  private async collectFeed(
+    scope: 'following' | 'community',
+    hidden: HiddenLookup,
+  ): Promise<WireActivityRecord[]> {
+    const horizon = Date.now() * 1000 - DISCOVERY_MAX_DAYS * DAY_MICROS;
+    const kept: WireActivityRecord[] = [];
+    let before: number | null = null;
+    for (let page = 0; page < MAX_FEED_PAGES; page += 1) {
+      let items: WireActivityRecord[];
+      let next: number | null;
+      if (scope === 'following') {
+        items = await this.call('social.get_following_feed', { before, limit: FEED_LIMIT });
+        next =
+          items.length < FEED_LIMIT ? null : Math.min(...items.map((r) => r.summary.started_at));
+      } else {
+        const remainingDays: number =
+          before === null ? DISCOVERY_MAX_DAYS : Math.ceil((before - horizon) / DAY_MICROS);
+        const result: WireActivityPage = await this.call('activities.list_recent_public_activities', {
+          before,
+          max_days: remainingDays,
+          limit: FEED_LIMIT,
+          activity_type: null,
+          strategy: 'network',
+        });
+        items = result.items;
+        next = result.next_before !== null && result.next_before > horizon ? result.next_before : null;
+      }
+      const visible = items.filter((r) => !hidden.isHiddenFromFeeds(toAgentPubKeyB64(r.meta.author)));
+      kept.push(...visible);
+      if (visible.length === items.length || kept.length >= FEED_LIMIT || next === null) break;
+      if (before !== null && next >= before) break;
+      before = next;
+    }
+    return kept.slice(0, FEED_LIMIT);
+  }
+
   async getFeed(scope: 'following' | 'community' | 'mine'): Promise<FeedItem[]> {
     const { generation } = this.requireIdentity();
-    let raw: WireActivityRecord[];
-    if (scope === 'mine') {
-      raw = await this.call('activities.list_my_activities', { activity_type: null });
-    } else if (scope === 'following') {
-      raw = await this.call('social.get_following_feed', { before: null, limit: FEED_LIMIT });
-    } else {
-      const page = await this.call('activities.list_recent_public_activities', {
-        before: null,
-        max_days: DISCOVERY_MAX_DAYS,
-        limit: FEED_LIMIT,
-        activity_type: null,
-        strategy: 'network',
-      });
-      raw = page.items;
-    }
+    const hidden = await this.hiddenLookup();
+    const raw =
+      scope === 'mine'
+        ? await this.call('activities.list_my_activities', { activity_type: null })
+        : await this.collectFeed(scope, hidden);
     const records = (await this.withOwnBodyStats(this.mapActivities(raw))).sort((a, b) => b.entry.startedAt - a.entry.startedAt);
 
     const publicHashes = records
@@ -700,7 +771,11 @@ export class HolochainFitnessRepository implements FitnessRepository {
       const summaries = await this.call('social.get_social_summaries', part.map((h) => fromActionHashB64(h)));
       for (const s of summaries) {
         const activityHash = toActionHashB64(s.activity_hash);
-        social.set(activityHash, { kudos: mapKudos(activityHash, s.kudos), commentCount: s.comment_count });
+        social.set(activityHash, {
+          kudos: mapKudos(activityHash, s.kudos).filter((k) => !hidden.isBlocked(k.author)),
+          // A bare total from the zome: it still counts comments by blocked athletes.
+          commentCount: s.comment_count,
+        });
       }
     }
 
@@ -736,7 +811,7 @@ export class HolochainFitnessRepository implements FitnessRepository {
       : await this.call('social.add_kudos', target);
     this.assertGeneration(generation);
     this.emit('social_changed');
-    return mapKudos(activityHash, next);
+    return this.withoutBlockedKudos(mapKudos(activityHash, next));
   }
 
   /** Network Mode extra (not in FitnessRepository): kudos for one published activity. */
@@ -744,7 +819,12 @@ export class HolochainFitnessRepository implements FitnessRepository {
     const { generation } = this.requireIdentity();
     const raw = await this.call('social.get_kudos', fromActionHashB64(activityHash));
     this.assertGeneration(generation);
-    return mapKudos(activityHash, raw);
+    return this.withoutBlockedKudos(mapKudos(activityHash, raw));
+  }
+
+  private async withoutBlockedKudos(kudos: KudosLink[]): Promise<KudosLink[]> {
+    const hidden = await this.hiddenLookup();
+    return kudos.filter((k) => !hidden.isBlocked(k.author));
   }
 
   async listComments(activityHash: ActionHashB64): Promise<CommentRecord[]> {
@@ -753,7 +833,8 @@ export class HolochainFitnessRepository implements FitnessRepository {
     this.assertGeneration(generation);
     const mapped = raw.map(mapCommentRecord).sort((a, b) => a.meta.createdAt - b.meta.createdAt);
     this.observe(mapped.map((c) => c.meta.author));
-    return mapped;
+    const hidden = await this.hiddenLookup();
+    return mapped.filter((c) => !hidden.isBlocked(c.meta.author));
   }
 
   async addComment(activityHash: ActionHashB64, body: string): Promise<CommentRecord> {
@@ -814,7 +895,8 @@ export class HolochainFitnessRepository implements FitnessRepository {
     this.assertGeneration(generation);
     const mapped = raw.map(mapProfileRecord);
     this.observe(mapped.map((p) => p.meta.author));
-    return mapped;
+    const hidden = await this.hiddenLookup();
+    return mapped.filter((p) => !hidden.isBlocked(p.meta.author));
   }
 
   // ------------------------------------------------------------------- clubs ---
@@ -825,7 +907,9 @@ export class HolochainFitnessRepository implements FitnessRepository {
     this.assertGeneration(generation);
     const mapped = raw.map(mapClubRecord);
     this.observe(mapped.map((c) => c.meta.author));
-    return mapped;
+    const hidden = await this.hiddenLookup();
+    // A club you belong to stays listed, so you can still leave it.
+    return mapped.filter((c) => c.entry.isMember || !hidden.isBlocked(c.meta.author));
   }
 
   async createClub(input: ClubInput): Promise<HolochainRecord<ClubEntry>> {

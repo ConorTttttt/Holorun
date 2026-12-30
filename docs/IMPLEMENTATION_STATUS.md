@@ -69,6 +69,11 @@ fixes were completed by the lead.
 | Local Demo Mode | Done (verified after fix) | QA bug B1 (infinite recursion in `syncStatus.ts`) fixed by lead; regression test added; production build renders all pages |
 | Training calendar, heart-rate/power zones, training load; settings kept in the vault | Done (verified in Local Demo; Network Mode unit only) | 2026-12-30: `tests/unit/domain/training.test.ts`, `tests/unit/privacy/trainingSettings.test.ts`; production build driven in headless Chromium (desktop light/dark, 375 px, vault locked). No DNA change |
 
+### Added after v0.3
+| Feature | Status | Evidence |
+|---|---|---|
+| Mute and block (device-local, no DNA change) | Done; not run against a real conductor | `tests/unit/privacy/hiddenAthletes.test.ts`; Local Demo checked in a browser |
+
 ## Phase 5 — QA
 | Suite | Result (executed here, 2026-12-11) |
 |---|---|
@@ -88,6 +93,7 @@ Details: `docs/TEST_REPORT.md`.
   sharing or private membranes (roadmap).
 - Actions (authorship, timing, entry type) of private entries are public metadata.
 - Deletion cannot erase copies held by other peers.
+- Blocking hides an athlete on this device only; it cannot stop them reading or commenting.
 - kitsune2 0.5.4's iroh endpoint binds UDP on 0.0.0.0 (no option).
 - Online map tiles are opt-in and off by default (M1); without them, privacy
   zones are set by typing coordinates.

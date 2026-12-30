@@ -34,6 +34,7 @@ import {
 import { useApp } from '../repositories/AppContext';
 import { AthleteAvatar } from '../components/AthleteAvatar';
 import { GarminSyncStatusCard } from '../components/GarminSyncStatusCard';
+import { HiddenAthletesManager } from '../components/HiddenAthletesManager';
 import { ONLINE_MAPS_DISCLOSURE } from '../components/OnlineMapsOptIn';
 import { PrivacyZonesManager } from '../components/PrivacyZonesManager';
 import { NetworkStatusPanel } from '../components/NetworkStatusPanel';
@@ -665,6 +666,8 @@ export function SettingsPage() {
 
       {/* Randomised Privacy Zones Manager */}
       {isRepositoryReady && <PrivacyZonesManager />}
+
+      {isRepositoryReady && <HiddenAthletesManager />}
 
       {/* Watch and bike computer import: device folder and what does not work yet */}
       <GarminSyncStatusCard />
