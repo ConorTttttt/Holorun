@@ -18,6 +18,7 @@ import { agentNeedingSetupGuide, markSetupGuideFinished } from '../domain/setupG
 import { isTrailMeshNetworkError, userSafeMessage } from '../holochain/errors';
 import { fetchRuntimeAgents, isValidAgentLabel } from '../holochain/session';
 import { ONLINE_MAPS_STORAGE_KEY, readOnlineMapsConsent } from '../components/basemap';
+import { endRelationship } from './endRelationship';
 import type { FitnessRepository } from './FitnessRepository';
 import { HolochainFitnessRepository } from './HolochainFitnessRepository';
 import { LocalFitnessRepository } from './LocalFitnessRepository';
@@ -517,14 +518,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     setBlockTarget(null);
-    try {
-      const following = await repository.listFollowing(await repository.getCurrentAgent());
-      if (following.includes(agent)) await repository.toggleFollow(agent);
-      showToast(`Blocked ${name}. You can undo this in Settings.`);
-    } catch {
-      showToast(`Blocked ${name}, but you may still follow them. To retry, unblock and block again.`);
-    }
-  }, [blockTarget, repository, showToast]);
+    const access = backendMode === 'holochain_network' ? holochainRepoSingleton : null;
+    const unfinished = await endRelationship(repository, access, agent);
+    showToast(
+      unfinished.stillFollower
+        ? `Blocked ${name}, but they may still see what you share with followers. To retry, remove them from your followers in Settings.`
+        : unfinished.stillFollowing
+          ? `Blocked ${name}, but you may still follow them. To retry, unblock and block again.`
+          : `Blocked ${name}. You can undo this in Settings.`,
+    );
+  }, [backendMode, blockTarget, repository, showToast]);
 
   const value = useMemo<AppContextValue>(
     () => ({

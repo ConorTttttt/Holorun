@@ -14,6 +14,7 @@ import type {
 } from '../../../src/holochain/contract';
 import { decodeSealedActivity, decodeSealedProfile, encodeSealedContent } from '../../../src/holochain/sealedContent';
 import { HolochainFitnessRepository } from '../../../src/repositories/HolochainFitnessRepository';
+import { endRelationship } from '../../../src/repositories/endRelationship';
 import { locationNeedles, routeClosestApproach, syntheticTrackThroughHome } from '../../shared/geo';
 
 const HOME = { lat: 47.3769183, lng: 8.5417123 };
@@ -396,6 +397,54 @@ describe('body stats in what followers receive', () => {
     await repo.updateActivity(hash, { visibility: 'public' }, { confirmPublic: true });
     const update = fake.calls.filter((c) => c.key === 'activities.update_activity').at(-1)!.payload as WireUpdateActivityInput;
     expect(update.summary).toMatchObject({ hide_biometrics: true, avg_heart_rate_bpm: null });
+  });
+});
+
+describe('blocking', () => {
+  it('removes a private follower, unfollows them and takes back a request', async () => {
+    fake.followers = [fake.them];
+    fake.following = [fake.them];
+    fake.access = [{ owner: fake.them, approved: true }];
+    expect(await endRelationship(repo, repo, them)).toEqual({ stillFollower: false, stillFollowing: false });
+    expect(fake.followers).toEqual([]);
+    expect(fake.following).toEqual([]);
+    expect(fake.access).toEqual([]);
+  });
+
+  it('takes back a request that is still waiting, and changes nothing for a stranger', async () => {
+    fake.access = [{ owner: fake.them, approved: false }];
+    await endRelationship(repo, repo, them);
+    expect(fake.access).toEqual([]);
+    fake.calls = [];
+    await endRelationship(repo, repo, them);
+    expect(fake.names()).not.toContain('sharing.remove_follower');
+    expect(fake.names()).not.toContain('sharing.request_access');
+    expect(fake.names()).not.toContain('social.follow');
+  });
+
+  it('says so when they could not be removed, and still unfollows', async () => {
+    fake.followers = [fake.them];
+    fake.following = [fake.them];
+    fake.failing.add('sharing.remove_follower');
+    expect(await endRelationship(repo, repo, them)).toEqual({ stillFollower: true, stillFollowing: false });
+    expect(fake.following).toEqual([]);
+  });
+
+  it('hides their follow requests and followers-only activities', async () => {
+    fake.requests = [{ request: await fakeActionHash(90), requester: fake.them, requested_at: 1 }];
+    fake.access = [{ owner: fake.them, approved: true }];
+    fake.enabled = true;
+    await repo.createActivity(entry('followers'), undefined, { confirmFollowers: true });
+    const [mine] = [...fake.sealed.values()];
+    fake.otherViews = [{
+      record: await fakeActionHash(91), entry_hash: await fakeEntryHash(91), created_at: 1, epoch: 1,
+      opened: { kind: 'activity', body: mine.body },
+    }];
+    expect(await repo.listFollowRequests()).toHaveLength(1);
+    expect(await repo.getFeed('following')).toHaveLength(1);
+    await repo.setAthleteHidden(them, 'blocked');
+    expect(await repo.listFollowRequests()).toEqual([]);
+    expect(await repo.getFeed('following')).toEqual([]);
   });
 });
 

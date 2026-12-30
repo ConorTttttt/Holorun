@@ -68,4 +68,13 @@ The app side is covered by `tests/unit/repositories/privateSharing.test.ts` and
 processes, plus a disk scan for readable content) and the browser test in `tests/e2e/`.
 
 ## Not built yet
-Blocking from the app's block action, club sharing, backup and multi-device support.
+Club sharing, a backup of the sharing keys and multi-device support.
+
+## Blocking
+Blocking an athlete in the app removes them from the approved followers (which changes the key),
+unfollows them and takes back any request to follow them. New requests from them are not shown while
+the block lasts. As with any removal, they keep what they could already open. The block list itself
+never leaves the device, and unblocking does not approve them again.
+
+A removed or blocked follower is not told. Because they still hold the older key, their app keeps
+showing "Following", also after they ask again.
