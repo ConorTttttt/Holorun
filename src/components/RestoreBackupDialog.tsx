@@ -102,9 +102,13 @@ export function RestoreBackupDialog({ onClose }: { onClose: () => void }) {
     const lockedTracks = backup.activities.filter((a) => a.telemetryLocked).length;
     const publicCount = backup.activities.filter((a) => a.wasPublic).length;
     const otherIdentity = isNetwork && backup.sourceAgent !== undefined && backup.sourceAgent !== currentAgent;
-    const nothingToAdd = 
-      preview.newActivities + preview.detailsToPutBack + preview.newZones + preview.newHiddenAthletes === 0 &&
-      !preview.addsTrainingSettings;
+    const nothingToAdd =
+      preview.newActivities +
+        preview.detailsToPutBack +
+        preview.newZones +
+        preview.newHiddenAthletes +
+        preview.newPlannedWorkouts ===
+        0 && !preview.addsTrainingSettings;
     const notes: string[] = [];
     if (backup.zonesLocked || lockedTracks > 0) {
       notes.push(
@@ -123,7 +127,7 @@ export function RestoreBackupDialog({ onClose }: { onClose: () => void }) {
       notes.push(`${count(backup.sampleCount, 'sample activity', 'sample activities')} from Local Demo will be left out.`);
     }
     if (backup.settingsDamaged) {
-      notes.push('Some training settings or muted and blocked athletes in this file could not be read and will be left out.');
+      notes.push('Some training settings, planned workouts or muted and blocked athletes in this file could not be read and will be left out.');
     }
     if (otherIdentity) {
       notes.push(
@@ -144,6 +148,13 @@ export function RestoreBackupDialog({ onClose }: { onClose: () => void }) {
             <Row label="Of those, missing private data to put back" value={preview.detailsToPutBack.toLocaleString()} />
           )}
           <Row label="Privacy zones to add" value={preview.newZones.toLocaleString()} testId="restore-new-zones" />
+          {backup.plannedWorkouts.length > 0 && (
+            <Row
+              label="Planned workouts to add"
+              value={preview.newPlannedWorkouts.toLocaleString()}
+              testId="restore-new-plans"
+            />
+          )}
           {backup.hiddenAthletes.length > 0 && (
             <Row
               label="Muted or blocked athletes to add"
@@ -321,6 +332,9 @@ export function RestoreBackupDialog({ onClose }: { onClose: () => void }) {
                 <Row label="Of those, private data put back" value={step.result.detailsPutBack.toLocaleString()} />
               )}
               <Row label="Privacy zones added" value={step.result.zonesAdded.toLocaleString()} />
+              {step.result.plannedWorkoutsAdded > 0 && (
+                <Row label="Planned workouts added" value={step.result.plannedWorkoutsAdded.toLocaleString()} />
+              )}
               {step.result.hiddenAthletesAdded > 0 && (
                 <Row label="Muted or blocked athletes added" value={step.result.hiddenAthletesAdded.toLocaleString()} />
               )}

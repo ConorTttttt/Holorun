@@ -8,6 +8,7 @@
  */
 import { NETWORK_EXPORT_SCHEMA, validateZone } from './NetworkVault';
 import { buildPublicationPayload } from './publication';
+import { MAX_PLANNED_WORKOUTS, validatePlannedWorkout } from '../domain/plannedWorkouts';
 import { validateTrainingSettings } from '../domain/training';
 import { isEncryptedPayload } from '../domain/vaultCrypto';
 import {
@@ -18,6 +19,7 @@ import {
   type AthleteProfileEntry,
   type GPSPoint,
   type HiddenAthlete,
+  type PlannedWorkout,
   type PrivacyZone,
   type PrivateActivityData,
   type TrainingSettings,
@@ -58,9 +60,10 @@ export interface ParsedBackup {
   zonesLocked: boolean;
   profile?: AthleteProfileEntry;
   trainingSettings?: TrainingSettings;
+  plannedWorkouts: PlannedWorkout[];
   /** Muted and blocked athletes. */
   hiddenAthletes: Array<Omit<HiddenAthlete, 'hiddenAt'>>;
-  /** Training settings or muted/blocked entries in the file could not be read. */
+  /** Training settings, planned workouts or muted/blocked entries in the file could not be read. */
   settingsDamaged: boolean;
 }
 
@@ -237,6 +240,21 @@ function readTrainingSettings(v: unknown): { settings?: TrainingSettings; damage
   }
 }
 
+function readPlannedWorkouts(v: unknown): { list: PlannedWorkout[]; damaged: boolean } {
+  // Absent in older backups; a status object when the vault was locked.
+  if (v === undefined || asObject(v)?.status !== undefined) return { list: [], damaged: false };
+  if (!Array.isArray(v) || v.length > MAX_PLANNED_WORKOUTS) return { list: [], damaged: true };
+  const list: PlannedWorkout[] = [];
+  for (const item of v as unknown[]) {
+    try {
+      list.push(validatePlannedWorkout(item as PlannedWorkout));
+    } catch {
+      // Counted as damaged below.
+    }
+  }
+  return { list, damaged: list.length < v.length };
+}
+
 const NETWORK_AGENT = /^uhCAk[A-Za-z0-9_-]{48}$/;
 
 function readHiddenAthletes(v: unknown, mode: BackupMode): { list: ParsedBackup['hiddenAthletes']; damaged: boolean } {
@@ -303,6 +321,7 @@ export function parseBackup(json: string, mode: BackupMode): ParsedBackup {
 
   const exportedAt = typeof root.exportedAt === 'string' ? Date.parse(root.exportedAt) : Number.NaN;
   const training = readTrainingSettings(root.trainingSettings);
+  const planned = readPlannedWorkouts(root.plannedWorkouts);
   const hidden = readHiddenAthletes(root.hiddenAthletes, fileMode);
   return {
     mode: fileMode,
@@ -315,7 +334,8 @@ export function parseBackup(json: string, mode: BackupMode): ParsedBackup {
     zonesLocked: locked,
     profile: readProfile(root.profile),
     trainingSettings: training.settings,
+    plannedWorkouts: planned.list,
     hiddenAthletes: hidden.list,
-    settingsDamaged: training.damaged || hidden.damaged,
+    settingsDamaged: training.damaged || planned.damaged || hidden.damaged,
   };
 }

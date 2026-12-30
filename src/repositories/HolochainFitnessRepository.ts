@@ -15,6 +15,8 @@ import type {
   HolochainRecord,
   KudosLink,
   NetworkStatus,
+  PlannedWorkout,
+  PlannedWorkoutChange,
   PrivacyZone,
   PrivateActivityData,
   RepositoryEvent,
@@ -1039,6 +1041,25 @@ export class HolochainFitnessRepository implements FitnessRepository {
     this.emit('vault_changed');
   }
 
+  async getPlannedWorkouts(): Promise<{ plans: PlannedWorkout[]; locked: boolean }> {
+    const { generation } = this.requireIdentity();
+    const vault = await this.getVault();
+    const result = await vault.getPlannedWorkouts();
+    this.assertGeneration(generation);
+    return result;
+  }
+
+  async changePlannedWorkouts(change: PlannedWorkoutChange): Promise<void> {
+    const vault = await this.getVault();
+    try {
+      await vault.changePlannedWorkouts(change);
+    } catch (err) {
+      if (isVaultLockedError(err)) throw new TrailMeshNetworkError('VAULT_LOCKED');
+      throw err;
+    }
+    this.emit('vault_changed');
+  }
+
   private async listOwnActivities(): Promise<Array<HolochainRecord<ActivityEntry>>> {
     const raw = await this.call('activities.list_my_activities', { activity_type: null });
     return this.withOwnBodyStats(raw.map(mapActivityRecord));
@@ -1105,6 +1126,8 @@ export class HolochainFitnessRepository implements FitnessRepository {
       putBodyStats: (hash, stats) => vault.putBodyStats(hash, stats),
       getTrainingSettings: async () => (await vault.getTrainingSettings()).settings,
       saveTrainingSettings: (settings) => this.saveTrainingSettings(settings),
+      listPlannedWorkouts: async () => (await vault.getPlannedWorkouts()).plans,
+      addPlannedWorkouts: (plans) => vault.changePlannedWorkouts({ put: plans }),
       listHiddenAthletes: () => this.listHiddenAthletes(),
       hideAthlete: (a) => this.setAthleteHidden(a.agent, a.level, a.displayName),
       createPrivateActivity: async (entry, data) => {

@@ -81,6 +81,11 @@ const FORBIDDEN_KEYS = new Set<string>([
   'maxheartratebpm',
   'restingheartratebpm',
   'thresholdpowerwatts',
+  // Planned workouts
+  'plannedworkout',
+  'plannedworkouts',
+  'skippeddates',
+  'donedates',
   // Vault secrets / crypto material
   'passphrase',
   'password',

@@ -8,12 +8,14 @@
  * - A mute or block already set here wins over the one in the backup, and so do training settings.
  */
 import { pickBodyStats, type BodyStats } from './bodyStats';
+import { MAX_PLANNED_WORKOUTS } from '../domain/plannedWorkouts';
 import type {
   ActionHashB64,
   ActivityEntry,
   AthleteProfileEntry,
   HiddenAthlete,
   HolochainRecord,
+  PlannedWorkout,
   PrivacyZone,
   PrivateActivityData,
   TrainingSettings,
@@ -33,6 +35,8 @@ export interface RestoreTarget {
   putBodyStats?(hash: ActionHashB64, stats: BodyStats): Promise<void>;
   getTrainingSettings(): Promise<TrainingSettings>;
   saveTrainingSettings(settings: TrainingSettings): Promise<void>;
+  listPlannedWorkouts(): Promise<PlannedWorkout[]>;
+  addPlannedWorkouts(plans: PlannedWorkout[]): Promise<void>;
   listHiddenAthletes(): Promise<HiddenAthlete[]>;
   hideAthlete(athlete: HiddenEntry): Promise<void>;
   createPrivateActivity(entry: ActivityEntry, data?: PrivateActivityData): Promise<void>;
@@ -55,6 +59,7 @@ export interface RestorePreview {
   detailsToPutBack: number;
   alreadyHere: number;
   newZones: number;
+  newPlannedWorkouts: number;
   newHiddenAthletes: number;
   addsTrainingSettings: boolean;
 }
@@ -64,6 +69,7 @@ export interface RestoreResult {
   detailsPutBack: number;
   alreadyHere: number;
   zonesAdded: number;
+  plannedWorkoutsAdded: number;
   hiddenAthletesAdded: number;
   trainingSettingsRestored: boolean;
   profileRestored: boolean;
@@ -75,6 +81,7 @@ interface RestorePlan {
   create: BackupActivity[];
   putBack: Array<{ hash: ActionHashB64; data?: PrivateActivityData; stats?: BodyStats }>;
   alreadyHere: number;
+  plannedWorkouts: PlannedWorkout[];
   hidden: HiddenEntry[];
   training?: TrainingSettings;
 }
@@ -104,7 +111,11 @@ async function plan(target: RestoreTarget, backup: ParsedBackup): Promise<Restor
     byFingerprint.set(key, [...(byFingerprint.get(key) ?? []), r]);
   }
 
-  const result: RestorePlan = { zones: [], create: [], putBack: [], alreadyHere: 0, hidden: [] };
+  const result: RestorePlan = { zones: [], create: [], putBack: [], alreadyHere: 0, plannedWorkouts: [], hidden: [] };
+  const plansHere = new Set((await target.listPlannedWorkouts()).map((p) => p.id));
+  result.plannedWorkouts = backup.plannedWorkouts
+    .filter((p) => !plansHere.has(p.id))
+    .slice(0, MAX_PLANNED_WORKOUTS - plansHere.size);
   const listed = new Set<string>([target.selfAgent, ...(await target.listHiddenAthletes()).map((a) => a.agent)]);
   for (const athlete of backup.hiddenAthletes) {
     if (listed.has(athlete.agent)) continue;
@@ -146,6 +157,7 @@ export async function previewRestore(target: RestoreTarget, backup: ParsedBackup
     detailsToPutBack: p.putBack.length,
     alreadyHere: p.alreadyHere,
     newZones: p.zones.length,
+    newPlannedWorkouts: p.plannedWorkouts.length,
     newHiddenAthletes: p.hidden.length,
     addsTrainingSettings: p.training !== undefined,
   };
@@ -163,6 +175,7 @@ export async function runRestore(
     detailsPutBack: 0,
     alreadyHere: p.alreadyHere,
     zonesAdded: 0,
+    plannedWorkoutsAdded: 0,
     hiddenAthletesAdded: 0,
     trainingSettingsRestored: false,
     profileRestored: false,
@@ -181,6 +194,11 @@ export async function runRestore(
     await target.assertReady();
     await target.hideAthlete(athlete);
     result.hiddenAthletesAdded += 1;
+  }
+  if (p.plannedWorkouts.length > 0) {
+    await target.assertReady();
+    await target.addPlannedWorkouts(p.plannedWorkouts);
+    result.plannedWorkoutsAdded = p.plannedWorkouts.length;
   }
   if (p.training) {
     await target.assertReady();

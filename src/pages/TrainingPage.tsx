@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Lock } from 'lucide-react';
+import { CalendarPlus, Lock } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -30,12 +30,30 @@ import {
   type ActivityLoad,
   type SensorDigest,
 } from '../domain/training';
-import type { ActivityEntry, ActivityType, HolochainRecord, TrainingSettings } from '../domain/types';
+import {
+  firstDate,
+  InvalidPlannedWorkoutError,
+  markDate,
+  removeFromDate,
+  replaceFromDate,
+  toDateKey,
+} from '../domain/plannedWorkouts';
+import type {
+  ActivityEntry,
+  ActivityType,
+  HolochainRecord,
+  PlannedWorkout,
+  PlannedWorkoutChange,
+  TrainingSettings,
+} from '../domain/types';
 import { useApp } from '../repositories/AppContext';
 import { HolochainDisconnectedState } from '../components/HolochainDisconnectedState';
+import type { PlannedWorkoutActions } from '../components/PlannedWorkoutRow';
+import { PlanWorkoutDialog } from '../components/PlanWorkoutDialog';
 import { TrainingCalendar } from '../components/TrainingCalendar';
 import { TrainingLoadPanel } from '../components/TrainingLoadPanel';
 import { TrainingSettingsForm } from '../components/TrainingSettingsForm';
+import { UpcomingWorkouts } from '../components/UpcomingWorkouts';
 import { HEART_RATE_BAR_CLASS, POWER_BAR_CLASS, ZoneBars } from '../components/ZoneBars';
 import { useRequestGuard } from '../components/useRequestGuard';
 import { userSafeMessage } from '../holochain/errors';
@@ -50,6 +68,9 @@ interface TrainingAnalytics {
   digests: Map<string, SensorDigest>;
 }
 
+/** What the plan dialog is open for. */
+type PlanDialog = { kind: 'add'; date: string } | { kind: 'edit'; plan: PlannedWorkout; date: string };
+
 const cardClass =
   'rounded-2xl border border-[#E2E8F0] dark:border-[#25313D] bg-white dark:bg-[#141C24] p-4 sm:p-6';
 const headingClass = 'text-base font-semibold text-[#0F172A] dark:text-[#F1F5F9]';
@@ -60,6 +81,8 @@ export function TrainingPage() {
     useApp();
   const [analytics, setAnalytics] = useState<TrainingAnalytics | null>(null);
   const [activities, setActivities] = useState<Array<HolochainRecord<ActivityEntry>>>([]);
+  const [planned, setPlanned] = useState<{ plans: PlannedWorkout[]; locked: boolean } | null>(null);
+  const [planDialog, setPlanDialog] = useState<PlanDialog | null>(null);
   const [loading, setLoading] = useState(true);
 
   const [error, setError] = useState<string | null>(null);
@@ -71,6 +94,8 @@ export function TrainingPage() {
     if (!isRepositoryReady) {
       setActivities([]);
       setAnalytics(null);
+      setPlanned(null);
+      setPlanDialog(null);
       setLoading(false);
       return;
     }
@@ -84,10 +109,17 @@ export function TrainingPage() {
         shownFor.current = { repository, agent };
         setActivities([]);
         setAnalytics(null);
+        setPlanned(null);
+        setPlanDialog(null);
       }
-      const list = await repository.listActivities({ author: agent });
+      const [list, plannedWorkouts] = await Promise.all([
+        repository.listActivities({ author: agent }),
+        repository.getPlannedWorkouts(),
+      ]);
       if (!isCurrent()) return;
       setActivities(list);
+      setPlanned(plannedWorkouts);
+      if (plannedWorkouts.locked) setPlanDialog(null);
       setLoading(false);
 
       const { settings, locked } = await repository.getTrainingSettings();
@@ -120,6 +152,38 @@ export function TrainingPage() {
   const saveSettings = async (settings: TrainingSettings) => {
     await repository.saveTrainingSettings(settings);
     showToast('Training settings saved on this device.');
+  };
+
+  const today = toDateKey(Date.now());
+  const changePlans = async (change: PlannedWorkoutChange, doneMessage: string) => {
+    try {
+      await repository.changePlannedWorkouts(change);
+      showToast(doneMessage);
+    } catch (err) {
+      showToast(
+        err instanceof InvalidPlannedWorkoutError ? err.message : userSafeMessage(err, 'Unable to change your plan.'),
+      );
+    }
+  };
+  const planActions: PlannedWorkoutActions = {
+    edit: (plan, date) => setPlanDialog({ kind: 'edit', plan, date }),
+    mark: (plan, key, date, on) =>
+      changePlans(
+        markDate(plan, key, date, on),
+        key === 'doneDates' ? (on ? 'Marked as done.' : 'No longer marked as done.') : on ? 'Skipped.' : 'Back in your plan.',
+      ),
+    remove: (plan, date) => changePlans(removeFromDate(plan, date), 'Deleted from your plan.'),
+    openActivity: openActivityDetail,
+  };
+  /** Editing a series from its second or later workout: the earlier ones keep the old plan. */
+  const editsLaterPart =
+    planDialog?.kind === 'edit' && planDialog.plan.repeat !== undefined && planDialog.date !== firstDate(planDialog.plan);
+  const closePlanDialog = () => setPlanDialog(null);
+  const savePlan = async (next: PlannedWorkout) => {
+    await repository.changePlannedWorkouts(
+      planDialog?.kind === 'edit' ? replaceFromDate(planDialog.plan, planDialog.date, next) : { put: [next] },
+    );
+    showToast(next.repeat ? 'Repeating workout saved on this device.' : 'Workout saved on this device.');
   };
 
   const loads = useMemo(() => {
@@ -248,6 +312,16 @@ export function TrainingPage() {
             Computed on this device from your stored activities. Nothing here is shared.
           </p>
         </div>
+        {planned && !planned.locked && (
+          <button
+            type="button"
+            onClick={() => setPlanDialog({ kind: 'add', date: today })}
+            className="inline-flex items-center gap-2 rounded-lg bg-[#0F766E] px-4 py-2 text-sm font-semibold text-white hover:bg-[#115E59]"
+          >
+            <CalendarPlus className="h-4 w-4" aria-hidden="true" />
+            Plan a workout
+          </button>
+        )}
       </div>
 
       {error && (
@@ -256,8 +330,41 @@ export function TrainingPage() {
         </div>
       )}
 
+      {planned && (
+        <section className={cardClass} aria-labelledby="upcoming-heading">
+          <h2 id="upcoming-heading" className={`${headingClass} flex items-center gap-2`}>
+            {planned.locked && <Lock className="h-4 w-4" aria-hidden="true" />}
+            Upcoming
+          </h2>
+          {planned.locked ? (
+            <p className={`mt-1 ${mutedClass}`}>
+              Your planned workouts are in your Data Vault, which is locked.{' '}
+              <button
+                type="button"
+                onClick={() => navigate('vault')}
+                className="font-medium text-[#0F766E] dark:text-[#2DD4BF] underline"
+              >
+                Unlock it
+              </button>{' '}
+              to see them.
+            </p>
+          ) : (
+            <UpcomingWorkouts
+              plans={planned.plans}
+              activities={activities}
+              today={today}
+              unit={unit}
+              actions={planActions}
+            />
+          )}
+        </section>
+      )}
+
       <TrainingCalendar
         activities={activities}
+        plans={planned && !planned.locked ? planned.plans : null}
+        planActions={planActions}
+        onPlanDay={(date) => setPlanDialog({ kind: 'add', date })}
         loadByHash={loads.byHash}
         unit={unit}
         onOpenActivity={openActivityDetail}
@@ -408,6 +515,17 @@ export function TrainingPage() {
         </div>
       </section>
 
+      {planDialog && (
+        <PlanWorkoutDialog
+          initial={planDialog.kind === 'edit' ? planDialog.plan : undefined}
+          defaultDate={planDialog.date}
+          minDate={editsLaterPart ? planDialog.date : today}
+          keepsEarlier={editsLaterPart}
+          unit={unit}
+          onSave={savePlan}
+          onClose={closePlanDialog}
+        />
+      )}
     </div>
   );
 }

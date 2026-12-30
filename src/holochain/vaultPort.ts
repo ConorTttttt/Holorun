@@ -9,6 +9,8 @@ import type {
   AthleteProfileEntry,
   HiddenAthlete,
   HolochainRecord,
+  PlannedWorkout,
+  PlannedWorkoutChange,
   PrivacyZone,
   PrivateActivityData,
   TrainingSettings,
@@ -40,6 +42,8 @@ export interface VaultPort {
   deletePrivacyZone(id: string): Promise<void>;
   getTrainingSettings(): Promise<{ settings: TrainingSettings; locked: boolean }>;
   saveTrainingSettings(settings: TrainingSettings): Promise<void>;
+  getPlannedWorkouts(): Promise<{ plans: PlannedWorkout[]; locked: boolean }>;
+  changePlannedWorkouts(change: PlannedWorkoutChange): Promise<void>;
   isLocked(): Promise<boolean>;
   enableEncryption(passphrase: string): Promise<void>;
   lock(): Promise<void>;
@@ -100,6 +104,10 @@ export async function openVaultPort(scope: VaultScopeInput): Promise<VaultPort> 
     getTrainingSettings: async () => vault.getTrainingSettings(),
     saveTrainingSettings: async (settings) => {
       await vault.saveTrainingSettings(settings);
+    },
+    getPlannedWorkouts: async () => vault.getPlannedWorkouts(),
+    changePlannedWorkouts: async (change) => {
+      await vault.changePlannedWorkouts(change);
     },
     isLocked: async () => {
       const state = await vault.getEncryptionState();
