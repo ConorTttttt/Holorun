@@ -10,6 +10,7 @@ import { HomePage } from './pages/HomePage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TrainingPage } from './pages/TrainingPage';
 import { AppProvider, useApp } from './repositories/AppContext';
+import { DeviceFolderProvider } from './repositories/DeviceFolderContext';
 
 function TrailMeshRouter() {
   const { page, bootstrapError } = useApp();
@@ -45,11 +46,13 @@ function TrailMeshRouter() {
 export default function App() {
   return (
     <AppProvider>
-      <AppShell>
-        <TrailMeshRouter />
-      </AppShell>
-      <ActivityFormModal />
-      <ImportActivityModal />
+      <DeviceFolderProvider>
+        <AppShell>
+          <TrailMeshRouter />
+        </AppShell>
+        <ActivityFormModal />
+        <ImportActivityModal />
+      </DeviceFolderProvider>
     </AppProvider>
   );
 }

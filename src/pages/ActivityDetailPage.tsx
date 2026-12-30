@@ -1102,7 +1102,7 @@ export function ActivityDetailPage() {
               <p className="text-sm text-[#64748B] dark:text-[#94A3B8] mt-1 max-w-md mx-auto">
                 {privateDataLocked
                   ? 'Unlock your Personal Data Vault to analyse elevation, pace, and sensor streams.'
-                  : 'Charts require a recorded GPS track (.GPX or .FIT import). Manual metric-only entries display headline totals only.'}
+                  : 'Charts require a recorded GPS track (.GPX, .FIT or .TCX import). Manual metric-only entries display headline totals only.'}
               </p>
             </section>
           ) : (

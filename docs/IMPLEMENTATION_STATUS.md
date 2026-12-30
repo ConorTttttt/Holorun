@@ -63,6 +63,7 @@ fixes were completed by the lead.
 | `HolochainFitnessRepository` replaces the stub | Done (verified) | Browser e2e Network Mode 10/10 against real conductors |
 | AppContext, pages, publish/restricted/deletion notices | Done (verified) | tsc clean; browser e2e |
 | Network status in Settings (real agent key, DNA hash, connection state) | Done (verified) | Browser e2e asserts `uhCAk…`/`uhC0k…` from the live conductor |
+| Import from a plugged-in device folder (File System Access API, Chrome/Edge) | Partial | `tests/unit/deviceFolder`; exercised in Chromium against a simulated folder in Local Demo Mode (2026-12-30). Not tried with a real watch, a real folder picker or Network Mode |
 | Local Demo Mode | Done (verified after fix) | QA bug B1 (infinite recursion in `syncStatus.ts`) fixed by lead; regression test added; production build renders all pages |
 
 ## Phase 5 — QA
@@ -89,7 +90,12 @@ Details: `docs/TEST_REPORT.md`.
 - The production build has no conductor session broker: it needs a launcher (Holochain
   Launcher / Kangaroo) to provide app-websocket credentials. Not packaged.
 - The CI workflow was written but not executed (no GitHub runner here).
-- Garmin/device sync is not implemented (not simulated).
+- Device import reads a folder the user picked, only while TrailMesh is open and visible, and
+  only in browsers with `showDirectoryPicker` (not Firefox or Safari, which get multi-file
+  selection). Many newer watches connect by MTP and may not be selectable as a folder.
+- Folder imports are always private and leave the shareable route off the entry. In Network Mode
+  the repository still adds the zone-masked route to the private entry, as for manual imports.
+- Account sync (Garmin Connect, Wahoo, ...) and Bluetooth sync are not built.
 
 ## Roadmap
 1. Restricted sharing: per-audience encryption (X25519 sealed boxes per follower) or a
@@ -98,5 +104,6 @@ Details: `docs/TEST_REPORT.md`.
 3. Self-host fonts and offer opt-in or self-hosted map tiles (M1/M2).
 4. Multi-agent club scenarios in Sweettest and real-process suites; run CI on GitHub.
 5. Membrane proofs or rate limits against spam (L7); moderation tooling.
-6. Device import pipelines (FIT/TCX) beyond GPX; real device sync only with vendor APIs.
+6. Test folder import with real devices; a desktop shell could watch without an open page.
+   Account sync only with vendor APIs.
 7. Cross-device identity and key recovery (owner decision).
