@@ -200,4 +200,14 @@ describe('LocalFitnessRepository (Local Demo Mode)', () => {
     expect(titles).not.toContain('Will vanish');
     expect((await repo.getActiveDemoHub())?.id).not.toBe(before?.id);
   });
+
+  it('hides body stats when first shared, keeps them for the owner, and respects a later choice', async () => {
+    const created = await repo.createActivity({ ...entry('HR', 'private'), avgHeartRateBpm: 150 });
+    const hash = created.meta.originalActionHash;
+    const shared = await repo.updateActivity(hash, { visibility: 'public' });
+    expect(shared.entry).toMatchObject({ hideBiometrics: true, avgHeartRateBpm: 150 });
+    await repo.updateActivity(hash, { hideBiometrics: false });
+    const renamed = await repo.updateActivity(hash, { title: 'Renamed' });
+    expect(renamed.entry.hideBiometrics).toBe(false);
+  });
 });

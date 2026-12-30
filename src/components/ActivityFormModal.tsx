@@ -22,6 +22,7 @@ import { maskRouteToSegments } from '../domain/privacyZones';
 import { useApp } from '../repositories/AppContext';
 import { getEntrySyncStatus } from './syncStatus';
 import { PublishConfirmDialog, type VisibilityDialogKind } from './PublishConfirmDialog';
+import { sharesBodyStatsAlready } from '../privacy/bodyStats';
 import { requiredVisibilityDialog } from './visibilityDialog';
 import { RestrictedSharingNotice } from './RestrictedSharingNotice';
 import { userSafeMessage } from '../holochain/errors';
@@ -68,7 +69,8 @@ export function ActivityFormModal() {
     kind: VisibilityDialogKind;
     entry: ActivityEntry;
     privateData?: PrivateActivityData;
-    run: (confirmed: boolean) => Promise<void>;
+    initialShareBodyStats?: boolean;
+    run: (confirmed: boolean, shareBodyStats?: boolean) => Promise<void>;
   } | null>(null);
 
   useEffect(() => {
@@ -235,15 +237,21 @@ export function ActivityFormModal() {
           visibility,
           editedTotals: prev.editedTotals || (hasRecordedGps && totalsChanged) || undefined,
         };
-        const run = async (confirmed: boolean) => {
+        const run = async (confirmed: boolean, shareBodyStats?: boolean) => {
           await repository.updateActivity(hash, patch, {
             confirmPublic: confirmed && visibility === 'public',
+            shareBodyStats,
           });
           showToast(savedMessage(visibility, true));
         };
         const dialog = requiredVisibilityDialog(backendMode, prev, visibility);
         if (dialog) {
-          setPendingSave({ kind: dialog, entry: { ...prev, ...patch }, run });
+          setPendingSave({
+            kind: dialog,
+            entry: { ...prev, ...patch },
+            initialShareBodyStats: sharesBodyStatsAlready(prev, prev),
+            run,
+          });
           return;
         }
         await run(false);
@@ -311,9 +319,10 @@ export function ActivityFormModal() {
           syncState: visibility === 'private' ? 'local_private' : 'published_dht',
         };
 
-        const run = async (confirmed: boolean) => {
+        const run = async (confirmed: boolean, shareBodyStats?: boolean) => {
           await repository.createActivity(entry, privateData, {
             confirmPublic: confirmed && visibility === 'public',
+            shareBodyStats,
           });
           showToast(savedMessage(visibility, false));
         };
@@ -345,12 +354,12 @@ export function ActivityFormModal() {
     return vis === 'private' ? 'Private activity saved locally.' : 'Activity logged and saved locally.';
   };
 
-  const confirmPendingSave = async () => {
+  const confirmPendingSave = async (shareBodyStats: boolean) => {
     if (!pendingSave) return;
     setIsSubmitting(true);
     setSubmitError(null);
     try {
-      await pendingSave.run(true);
+      await pendingSave.run(true, pendingSave.kind === 'publish' ? shareBodyStats : undefined);
       setPendingSave(null);
       closeActivityModal();
     } catch (err) {
@@ -404,7 +413,8 @@ export function ActivityFormModal() {
         entry={pendingSave?.entry ?? null}
         privateData={pendingSave?.privateData}
         busy={isSubmitting}
-        onConfirm={() => void confirmPendingSave()}
+        initialShareBodyStats={pendingSave?.initialShareBodyStats}
+        onConfirm={(shareBodyStats) => void confirmPendingSave(shareBodyStats)}
         onCancel={() => setPendingSave(null)}
       />
       {/* Full-screen sheet on mobile with sticky header & sticky Save footer */}

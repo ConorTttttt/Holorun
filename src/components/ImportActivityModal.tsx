@@ -42,6 +42,7 @@ import {
 import { VaultLockedError } from '../domain/vaultCrypto';
 import { useApp } from '../repositories/AppContext';
 import { PublishConfirmDialog } from './PublishConfirmDialog';
+import { pickBodyStats } from '../privacy/bodyStats';
 import { requiredVisibilityDialog } from './visibilityDialog';
 import { RestrictedSharingNotice } from './RestrictedSharingNotice';
 import { isTrailMeshNetworkError, userSafeMessage } from '../holochain/errors';
@@ -412,9 +413,11 @@ export function ImportActivityModal() {
     entry: ActivityEntry,
     privateData: PrivateActivityData | undefined,
     confirmed: boolean,
+    shareBodyStats?: boolean,
   ) => {
     const created = await repository.createActivity(entry, privateData, {
       confirmPublic: confirmed && entry.visibility === 'public',
+      shareBodyStats,
     });
     if (isNetwork) {
       showToast(
@@ -431,12 +434,12 @@ export function ImportActivityModal() {
     openActivityDetail(created.meta.originalActionHash);
   };
 
-  const confirmPendingImport = async () => {
+  const confirmPendingImport = async (shareBodyStats: boolean) => {
     if (!pendingSave) return;
     setSaving(true);
     setSaveError(null);
     try {
-      await commitImport(pendingSave.entry, pendingSave.privateData, true);
+      await commitImport(pendingSave.entry, pendingSave.privateData, true, shareBodyStats);
     } catch (err) {
       handleSaveError(err);
     } finally {
@@ -470,7 +473,7 @@ export function ImportActivityModal() {
         entry={pendingSave?.entry ?? null}
         privateData={pendingSave?.privateData}
         busy={saving}
-        onConfirm={() => void confirmPendingImport()}
+        onConfirm={(shareBodyStats) => void confirmPendingImport(shareBodyStats)}
         onCancel={() => setPendingSave(null)}
       />
       <div className="w-full max-w-2xl rounded-2xl border border-[#CBD5E1] dark:border-[#25313D] bg-white dark:bg-[#141C24] shadow-2xl my-auto overflow-hidden">
@@ -867,6 +870,13 @@ export function ImportActivityModal() {
                                 : ''}
                               )
                             </li>
+                            {pickBodyStats(parsed) && (
+                              <li>
+                                {isNetwork
+                                  ? '• Average HR, power & cadence: only if you choose to when publishing'
+                                  : '• Average HR, power & cadence stay hidden unless you share them later'}
+                              </li>
+                            )}
                             {parsed.sourceDevice && <li>• Device: {parsed.sourceDevice}</li>}
                           </>
                         )}

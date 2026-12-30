@@ -241,7 +241,10 @@ export function buildPublicationPayload(
 
   const L = PUBLICATION_LIMITS;
   const hideMap = entry.hideMap === true;
-  const hideBiometrics = entry.hideBiometrics === true;
+  // Public: hidden unless sharing was explicitly chosen (`false`). Otherwise the summary is
+  // owner-only, so the owner's numbers are kept unless hiding was explicitly requested.
+  const hideBiometrics =
+    entry.visibility === 'public' ? entry.hideBiometrics !== false : entry.hideBiometrics === true;
 
   let avgHeartRateBpm = optionalNumber('avgHeartRateBpm', entry.avgHeartRateBpm, L.maxHeartRateBpm);
   let avgPowerWatts = optionalNumber('avgPowerWatts', entry.avgPowerWatts, L.maxPowerWatts);

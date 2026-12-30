@@ -12,6 +12,7 @@ import type {
   TrainingSettings,
   VaultSummary,
 } from '../domain/types';
+import type { BodyStats } from '../privacy/bodyStats';
 import { NetworkVault } from '../privacy/NetworkVault';
 
 export interface VaultScopeInput {
@@ -24,6 +25,11 @@ export interface VaultPort {
   /** `locked` when the vault is encrypted and locked; `data` null when none stored. */
   getTelemetry(hash: ActionHashB64): Promise<{ data: PrivateActivityData | null; locked: boolean }>;
   deleteTelemetry(hash: ActionHashB64): Promise<void>;
+  /** Body stats left out of the published summary; kept on this device for their owner. */
+  putBodyStats(hash: ActionHashB64, stats: BodyStats): Promise<void>;
+  getBodyStats(hash: ActionHashB64): Promise<{ data: BodyStats | null; locked: boolean }>;
+  deleteBodyStats(hash: ActionHashB64): Promise<void>;
+  /** Moves telemetry and body stats. */
   moveTelemetry(from: ActionHashB64, to: ActionHashB64): Promise<void>;
   listPrivacyZones(): Promise<PrivacyZone[]>;
   savePrivacyZone(zone: PrivacyZone): Promise<PrivacyZone>;
@@ -63,6 +69,16 @@ export async function openVaultPort(scope: VaultScopeInput): Promise<VaultPort> 
     },
     deleteTelemetry: async (hash) => {
       await vault.deleteTelemetry(hash);
+    },
+    putBodyStats: async (hash, stats) => {
+      await vault.putBodyStats(hash, stats);
+    },
+    getBodyStats: async (hash) => {
+      const row = await vault.getBodyStats(hash);
+      return { data: row?.data ?? null, locked: row?.locked ?? false };
+    },
+    deleteBodyStats: async (hash) => {
+      await vault.deleteBodyStats(hash);
     },
     moveTelemetry: async (from, to) => {
       await vault.moveTelemetry(from, to);

@@ -38,6 +38,7 @@ import { useApp } from '../repositories/AppContext';
 import { getEntrySyncStatus } from '../components/syncStatus';
 import { useRequestGuard } from '../components/useRequestGuard';
 import { PublishConfirmDialog, type VisibilityDialogKind } from '../components/PublishConfirmDialog';
+import { sharesBodyStatsAlready } from '../privacy/bodyStats';
 import { requiredVisibilityDialog } from '../components/visibilityDialog';
 import { userSafeMessage } from '../holochain/errors';
 import { HolochainDisconnectedState } from '../components/HolochainDisconnectedState';
@@ -217,6 +218,7 @@ export function DataVaultPage() {
     record: HolochainRecord<ActivityEntry>,
     nextVis: ActivityVisibility,
     confirmed = false,
+    shareBodyStats?: boolean,
   ) => {
     const wasShared = isNetwork
       ? record.entry.sharingStatus === 'published'
@@ -230,7 +232,7 @@ export function DataVaultPage() {
       await repository.updateActivity(
         record.meta.originalActionHash,
         { visibility: nextVis },
-        { confirmPublic: nextVis === 'public' && confirmed },
+        { confirmPublic: nextVis === 'public' && confirmed, shareBodyStats },
       );
       if (isNetwork && (nextVis === 'followers' || nextVis === 'club')) {
         showToast(
@@ -254,11 +256,16 @@ export function DataVaultPage() {
     }
   };
 
-  const confirmPendingVisibility = async () => {
+  const confirmPendingVisibility = async (shareBodyStats: boolean) => {
     if (!pendingVisibility) return;
     setVisibilityBusy(true);
     try {
-      await handleVisibilityChange(pendingVisibility.record, pendingVisibility.nextVis, true);
+      await handleVisibilityChange(
+        pendingVisibility.record,
+        pendingVisibility.nextVis,
+        true,
+        pendingVisibility.kind === 'publish' ? shareBodyStats : undefined,
+      );
     } finally {
       setVisibilityBusy(false);
       setPendingVisibility(null);
@@ -352,7 +359,11 @@ export function DataVaultPage() {
         kind={pendingVisibility?.kind ?? 'publish'}
         entry={pendingVisibility ? { ...pendingVisibility.record.entry, visibility: pendingVisibility.nextVis } : null}
         busy={visibilityBusy}
-        onConfirm={() => void confirmPendingVisibility()}
+        initialShareBodyStats={
+          pendingVisibility !== null &&
+          sharesBodyStatsAlready(pendingVisibility.record.entry, pendingVisibility.record.entry)
+        }
+        onConfirm={(shareBodyStats) => void confirmPendingVisibility(shareBodyStats)}
         onCancel={() => setPendingVisibility(null)}
       />
       {loadError && (

@@ -51,6 +51,7 @@ fixes were completed by the lead.
 | Feature | Status | Evidence |
 |---|---|---|
 | Publication sanitiser + explicit confirmation | Done (verified) | Unit tests; browser e2e uses the publish-confirmation dialog |
+| Average HR/power/cadence hidden by default on public activities; opt-in in the publish step | Done (verified, unit) | `publication`, `networkVault`, `localRepository` and `holochainRepositoryPayloads` tests (mock transport); not run against a real conductor |
 | Outgoing payload guard | Done (verified) | Unit 33 tests; repository payload tests (S11 mock transport) |
 | Privacy zones (masked centre, effective radius, route split) | Done (verified) | Unit tests; real-process S10: closest approach 405–410 m for a 300 m zone |
 | Network vault (per DNA+agent IndexedDB, AES-GCM, PBKDF2 600k, fail closed) | Done (verified, unit) | `networkVault.test.ts` |
@@ -74,7 +75,7 @@ fixes were completed by the lead.
 | Sweettest: validation / authorship S4 / multi_agent S1–S13 / transport smoke | 58/58, 14/14, 13/13, 3/3 |
 | Real-process multi-agent (3 `holochain` processes, loopback bootstrap/relay) | 8/8 |
 | Browser e2e (real UI, 2 conductors + Local Demo + mobile) | 16/16 |
-| Unit/contract/privacy (vitest) | 110/110 |
+| Unit/contract/privacy (vitest) | 121/121 |
 | Integrity unit tests | 21/21 |
 | `tsc --noEmit`, `vite build` | clean |
 | CI workflow (GitHub Actions) | passing; [first run](https://github.com/ConorTttttt/Holorun/actions/runs/52644736894) 2026-12-30, same DNA hash as local builds |

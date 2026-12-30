@@ -16,6 +16,7 @@ import {
   VaultLockedError,
 } from '../domain/vaultCrypto';
 import { validateTrainingSettings } from '../domain/training';
+import { resolveHideBiometrics } from '../privacy/bodyStats';
 import type {
   ActionHashB64,
   ActivityEntry,
@@ -327,7 +328,7 @@ export class LocalFitnessRepository implements FitnessRepository {
   async createActivity(
     entry: ActivityEntry,
     privateData?: PrivateActivityData,
-    _options?: PublishOptions,
+    options?: PublishOptions,
   ): Promise<HolochainRecord<ActivityEntry>> {
     const db = await this.ensureSeeded();
     const meta = await db.get('meta', 'app_meta');
@@ -349,6 +350,12 @@ export class LocalFitnessRepository implements FitnessRepository {
       },
       entry: {
         ...entry,
+        hideBiometrics: resolveHideBiometrics({
+          wasShared: false,
+          willBeShared: entry.visibility !== 'private',
+          current: entry.hideBiometrics,
+          shareBodyStats: options?.shareBodyStats,
+        }),
         syncState: entry.visibility === 'private' ? 'local_private' : 'published_dht',
       },
     };
@@ -459,7 +466,7 @@ export class LocalFitnessRepository implements FitnessRepository {
   async updateActivity(
     originalActionHash: ActionHashB64,
     patch: Partial<ActivityEntry>,
-    _options?: PublishOptions,
+    options?: PublishOptions,
   ): Promise<HolochainRecord<ActivityEntry>> {
     const run = async (): Promise<HolochainRecord<ActivityEntry>> => {
       const db = await this.ensureSeeded();
@@ -484,6 +491,12 @@ export class LocalFitnessRepository implements FitnessRepository {
         entry: {
           ...existing.entry,
           ...patch,
+          hideBiometrics: resolveHideBiometrics({
+            wasShared: existing.entry.visibility !== 'private',
+            willBeShared: nextVisibility !== 'private',
+            current: 'hideBiometrics' in patch ? patch.hideBiometrics : existing.entry.hideBiometrics,
+            shareBodyStats: options?.shareBodyStats,
+          }),
           syncState: nextVisibility === 'private' ? 'local_private' : 'published_dht',
         },
       };

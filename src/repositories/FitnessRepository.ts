@@ -27,6 +27,11 @@ import type {
  */
 export interface PublishOptions {
   confirmPublic?: boolean;
+  /**
+   * The athlete's choice in the publish step: share average heart rate, power and cadence.
+   * Omitted: hidden when an activity is first shared, unchanged if it already was shared.
+   */
+  shareBodyStats?: boolean;
 }
 
 /**

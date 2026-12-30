@@ -218,6 +218,9 @@ The frontend turns these into `RepositoryEvent`s. No remote signals in v1.
 
 ## Changelog
 
+- 2026-12-30 (client only, no wire-format or DNA change): `PublishOptions.shareBodyStats`.
+  Without it, an activity that becomes public is sent with `hide_biometrics: true` and no
+  heart rate, power or cadence averages.
 - v1 (2026-12-11): initial contract.
 - v1.2 (2026-12-11): error-code bounds (§8), club edge behaviour and scan bounds (§7).
 - v1.1 (2026-12-11): index-link tag validation rule (§4), `next_before` semantics (§10),
