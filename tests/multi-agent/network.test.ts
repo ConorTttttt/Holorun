@@ -229,7 +229,7 @@ describe('real conductors over a loopback network', () => {
 
     await eventually('bob receives the club', () => r.call<WireClubRecord | null>('bob', 'clubs', 'get_club', h));
     expect((await r.call<WireClubRecord>('bob', 'clubs', 'join_club', h)).is_member).toBe(true);
-    for (const who of ['alice', 'charlie'] as Label[]) await seen(who, 'alice', 'bob');
+    for (const who of ['alice', 'bob', 'charlie'] as Label[]) await seen(who, 'alice', 'bob');
 
     const left = await r.call<WireClubRecord>('bob', 'clubs', 'leave_club', h);
     expect(left.is_member).toBe(false);

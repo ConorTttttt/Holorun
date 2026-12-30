@@ -939,8 +939,9 @@ async fn club_leave(net: &Net, club: &ActionHash) -> R<()> {
     let both: HashSet<AgentPubKey> = [net.agent(A), net.agent(B)].into_iter().collect();
     let only_alice: HashSet<AgentPubKey> = [net.agent(A)].into_iter().collect();
     create(net, B, "Club ride by Bob", ActivityVisibility::Public).await?;
-    // Without this, "Bob's activities are gone" below could pass because they never arrived.
-    for who in [A, C] {
+    // Without this, "Bob's activities are gone" below could pass because they never arrived, and
+    // Bob could leave before Alice's own membership has reached him.
+    for who in [A, B, C] {
         eventually!(
             format!("{} sees both members in the club feed", net.name(who)),
             T,
