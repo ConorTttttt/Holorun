@@ -105,5 +105,5 @@ Details: `docs/TEST_REPORT.md`.
 4. Multi-agent club scenarios in Sweettest and real-process suites; run CI on GitHub.
 5. Membrane proofs or rate limits against spam (L7); moderation tooling.
 6. Test folder import with real devices; a desktop shell could watch without an open page.
-   Account sync only with vendor APIs.
+   Account sync is out of v1.0 (owner decision, 2026-12-30).
 7. Cross-device identity and key recovery (owner decision).
