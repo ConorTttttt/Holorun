@@ -23,6 +23,7 @@ holochain_types = { version = "=0.7.2", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sodoken = "=0.1.0"
+tokio = { version = "1", features = ["sync"] }
 trailmesh_api = { path = "../../crates/trailmesh_api" }
 url2 = "0.0.6"
 

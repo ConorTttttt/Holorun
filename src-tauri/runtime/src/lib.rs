@@ -19,6 +19,7 @@ use holochain_types::app::{AppBundleSource, AppStatus, InstallAppPayload};
 use holochain_types::prelude::{CellId, ExternIO, Timestamp, ZomeCallParams};
 use holochain_types::websocket::AllowedOrigins;
 use serde::Serialize;
+use tokio::sync::OnceCell;
 
 pub const APP_ID: &str = "trailmesh";
 pub const ROLE_NAME: &str = "trailmesh";
@@ -104,19 +105,30 @@ pub struct SignedCall {
 
 pub struct Runtime {
     conductor: ConductorHandle,
-    cell_id: CellId,
-    app_port: u16,
+    happ: Vec<u8>,
+    network_seed: String,
+    ui_origin: AllowedOrigins,
     has_servers: bool,
+    app: OnceCell<App>,
+}
+
+struct App {
+    cell_id: CellId,
+    port: u16,
 }
 
 impl Runtime {
-    /// Opens the databases, installs the hApp on first launch, and enables it.
+    /// Opens the databases and the keystore.
+    ///
+    /// Keep the result for as long as the process lives. Holochain gives no moment after which
+    /// the same data can be opened again in the same process, because its background tasks keep
+    /// the keystore locked.
     pub async fn start(options: RuntimeOptions, passphrase: Vec<u8>) -> Result<Self, RuntimeError> {
         let origin = options.ui_origin.trim();
         if origin.is_empty() || origin == "*" || origin.contains(',') {
             return Err(RuntimeError::InvalidConfiguration);
         }
-        let origins = AllowedOrigins::from(origin.to_string());
+        let ui_origin = AllowedOrigins::from(origin.to_string());
         let has_servers = options.servers.is_some();
         let config = conductor_config(options.data_dir, options.servers)?;
         let passphrase = Arc::new(Mutex::new(sodoken::LockedArray::from(passphrase)));
@@ -128,39 +140,36 @@ impl Runtime {
             .build()
             .await
             .map_err(|_| RuntimeError::ConductorStart)?;
-
-        let started = async {
-            let cell_id = ensure_app(&conductor, options.happ, options.network_seed).await?;
-            let app_port = conductor
-                .clone()
-                .add_app_interface(
-                    either::Either::Left(0),
-                    None,
-                    origins,
-                    Some(APP_ID.to_string()),
-                )
-                .await
-                .map_err(|_| RuntimeError::Session)?;
-            Ok((cell_id, app_port))
-        }
-        .await;
-
-        match started {
-            Ok((cell_id, app_port)) => Ok(Self {
-                conductor,
-                cell_id,
-                app_port,
-                has_servers,
-            }),
-            Err(error) => {
-                // Releases the database files, so a retry can open them again.
-                let _ = conductor.shutdown().await;
-                Err(error)
-            }
-        }
+        Ok(Self {
+            conductor,
+            happ: options.happ,
+            network_seed: options.network_seed,
+            ui_origin,
+            has_servers,
+            app: OnceCell::new(),
+        })
     }
 
-    pub fn session(&self) -> Result<Session, RuntimeError> {
+    /// Installs the hApp on first launch, then issues a token. After an error, call it again.
+    pub async fn session(&self) -> Result<Session, RuntimeError> {
+        let app = self
+            .app
+            .get_or_try_init(|| async {
+                let cell_id = ensure_app(&self.conductor, &self.happ, &self.network_seed).await?;
+                let port = self
+                    .conductor
+                    .clone()
+                    .add_app_interface(
+                        either::Either::Left(0),
+                        None,
+                        self.ui_origin.clone(),
+                        Some(APP_ID.to_string()),
+                    )
+                    .await
+                    .map_err(|_| RuntimeError::Session)?;
+                Ok(App { cell_id, port })
+            })
+            .await?;
         let issued = self
             .conductor
             .issue_app_authentication_token(IssueAppAuthenticationTokenPayload {
@@ -170,11 +179,11 @@ impl Runtime {
             })
             .map_err(|_| RuntimeError::Session)?;
         Ok(Session {
-            app_websocket_url: format!("ws://127.0.0.1:{}", self.app_port),
+            app_websocket_url: format!("ws://127.0.0.1:{}", app.port),
             token: issued.token,
             cell_id: (
-                self.cell_id.dna_hash().to_string(),
-                self.cell_id.agent_pubkey().to_string(),
+                app.cell_id.dna_hash().to_string(),
+                app.cell_id.agent_pubkey().to_string(),
             ),
             installed_app_id: APP_ID,
             role_name: ROLE_NAME,
@@ -192,10 +201,11 @@ impl Runtime {
         if !trailmesh_api::UI_CALLABLE_FUNCTIONS.contains(&(zome_name, fn_name)) {
             return Err(RuntimeError::FunctionNotAllowed);
         }
+        let cell_id = &self.app.get().ok_or(RuntimeError::Session)?.cell_id;
         let (nonce, expires_at) = fresh_call_window().ok_or(RuntimeError::Signing)?;
         let params = ZomeCallParams {
-            provenance: self.cell_id.agent_pubkey().clone(),
-            cell_id: self.cell_id.clone(),
+            provenance: cell_id.agent_pubkey().clone(),
+            cell_id: cell_id.clone(),
             zome_name: zome_name.into(),
             fn_name: fn_name.into(),
             cap_secret: None,
@@ -210,10 +220,6 @@ impl Runtime {
             bytes: signed.bytes.into_vec(),
             signature: signed.signature.0.to_vec(),
         })
-    }
-
-    pub async fn shutdown(self) {
-        let _ = self.conductor.shutdown().await;
     }
 }
 
@@ -264,8 +270,8 @@ fn is_local_test_host(url: &url2::Url2) -> bool {
 
 async fn ensure_app(
     conductor: &ConductorHandle,
-    happ: Vec<u8>,
-    network_seed: String,
+    happ: &[u8],
+    network_seed: &str,
 ) -> Result<CellId, RuntimeError> {
     let app_id = APP_ID.to_string();
     let info = conductor
@@ -278,10 +284,10 @@ async fn ensure_app(
             conductor
                 .clone()
                 .install_app_bundle(InstallAppPayload {
-                    source: AppBundleSource::Bytes(bytes::Bytes::from(happ)),
+                    source: AppBundleSource::Bytes(bytes::Bytes::copy_from_slice(happ)),
                     agent_key: None,
                     installed_app_id: Some(app_id.clone()),
-                    network_seed: Some(network_seed),
+                    network_seed: Some(network_seed.to_string()),
                     roles_settings: None,
                     ignore_genesis_failure: false,
                     restore_from_dht: false,
@@ -350,16 +356,63 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn keeps_identity_and_data_across_restarts() {
+    /// Runs one step below in its own process and returns what it printed. The process ends
+    /// without any cleanup, as when a phone kills the app.
+    fn launch(step: &str, dir: &std::path::Path) -> String {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::app_process", "--ignored", "--nocapture"])
+            .env("TM_TEST_STEP", step)
+            .env("TM_TEST_DIR", dir)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{step}: {stdout}\n{stderr}");
+        let result = stdout.split("RESULT ").nth(1).expect("no result");
+        result.lines().next().unwrap().to_string()
+    }
+
+    #[test]
+    fn keeps_identity_and_data_across_restarts() {
         let dir = tempfile::tempdir().unwrap();
-        let runtime = Runtime::start(options(dir.path()), b"secret".to_vec())
+        let identity = launch("create", dir.path());
+        assert_eq!(launch("wrong passphrase", dir.path()), "refused");
+        assert_eq!(launch("reopen", dir.path()), identity);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "started by keeps_identity_and_data_across_restarts"]
+    async fn app_process() {
+        let dir = PathBuf::from(std::env::var("TM_TEST_DIR").unwrap());
+        let step = std::env::var("TM_TEST_STEP").unwrap();
+        let result = match step.as_str() {
+            "create" => create(&dir).await,
+            "reopen" => reopen(&dir).await,
+            _ => {
+                let error = Runtime::start(options(&dir), b"wrong".to_vec()).await.err();
+                assert_eq!(error, Some(RuntimeError::ConductorStart));
+                "refused".to_string()
+            }
+        };
+        println!("\nRESULT {result}");
+        std::process::exit(0);
+    }
+
+    async fn create(dir: &std::path::Path) -> String {
+        let runtime = Runtime::start(options(dir), b"secret".to_vec())
             .await
             .unwrap();
-        let first = runtime.session().unwrap();
-        assert!(!first.has_servers);
-        assert!(first.app_websocket_url.starts_with("ws://127.0.0.1:"));
-        assert_ne!(first.token, runtime.session().unwrap().token);
+        assert_eq!(
+            runtime
+                .sign_zome_call("profiles", "get_my_profile", vec![0xc0])
+                .await
+                .err(),
+            Some(RuntimeError::Session)
+        );
+        let session = runtime.session().await.unwrap();
+        assert!(!session.has_servers);
+        assert!(session.app_websocket_url.starts_with("ws://127.0.0.1:"));
+        assert_ne!(session.token, runtime.session().await.unwrap().token);
         assert!(runtime
             .conductor
             .get_arbitrary_admin_websocket_port()
@@ -376,13 +429,8 @@ mod tests {
                 "weekly_goals_by_sport": null,
             },
         });
-        call(
-            &runtime,
-            "profiles",
-            "upsert_profile",
-            ExternIO::encode(profile).unwrap(),
-        )
-        .await;
+        let profile = ExternIO::encode(profile).unwrap();
+        call(&runtime, "profiles", "upsert_profile", profile).await;
         assert_eq!(
             runtime
                 .sign_zome_call("profiles", "recv_remote_signal", vec![0xc0])
@@ -390,28 +438,18 @@ mod tests {
                 .err(),
             Some(RuntimeError::FunctionNotAllowed)
         );
-        runtime.shutdown().await;
+        format!("{:?}", session.cell_id)
+    }
 
-        assert_eq!(
-            Runtime::start(options(dir.path()), b"wrong".to_vec())
-                .await
-                .err(),
-            Some(RuntimeError::ConductorStart)
-        );
-
-        let runtime = Runtime::start(options(dir.path()), b"secret".to_vec())
+    async fn reopen(dir: &std::path::Path) -> String {
+        let runtime = Runtime::start(options(dir), b"secret".to_vec())
             .await
             .unwrap();
-        assert_eq!(runtime.session().unwrap().cell_id, first.cell_id);
-        let mine = call(
-            &runtime,
-            "profiles",
-            "get_my_profile",
-            ExternIO::encode(()).unwrap(),
-        )
-        .await;
+        let session = runtime.session().await.unwrap();
+        let nothing = ExternIO::encode(()).unwrap();
+        let mine = call(&runtime, "profiles", "get_my_profile", nothing).await;
         assert!(String::from_utf8_lossy(mine.as_bytes()).contains("Phone"));
-        runtime.shutdown().await;
+        format!("{:?}", session.cell_id)
     }
 
     #[tokio::test]

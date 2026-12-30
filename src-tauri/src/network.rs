@@ -33,6 +33,7 @@ pub async fn network_session(
     network: State<'_, Network>,
 ) -> Result<Session, String> {
     let mut slot = network.runtime.lock().await;
+    // Kept even if the next step fails: the same data cannot be opened twice in one process.
     let runtime = match slot.as_ref() {
         Some(runtime) => runtime.clone(),
         None => {
@@ -41,7 +42,7 @@ pub async fn network_session(
             runtime
         }
     };
-    runtime.session().map_err(|e| e.code().to_string())
+    runtime.session().await.map_err(|e| e.code().to_string())
 }
 
 #[tauri::command]
