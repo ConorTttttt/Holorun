@@ -1,12 +1,16 @@
-# TrailMesh CI (QA / Agent 6). Best effort: written and syntax-checked locally but NOT executed
-# in the development environment (no GitHub runner available there). See docs/TEST_REPORT.md.
+# TrailMesh CI (QA / Agent 6). See docs/TEST_REPORT.md.
 name: trailmesh
 
 on:
   push:
-    branches: [main]
+    branches: [trailmesh-holochain-backend, main]
   pull_request:
-    branches: [main]
+  workflow_dispatch:
+
+# A newer push to a pull request replaces the run still in progress; branch runs always finish.
+concurrency:
+  group: trailmesh-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -17,8 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - uses: oven-sh/setup-bun@v2
@@ -33,33 +37,44 @@ jobs:
     timeout-minutes: 150
     env:
       CARGO_BUILD_JOBS: "3"
-      HOLOCHAIN_BIN_DIR: ${{ github.workspace }}/.hc-tools/bin
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - uses: oven-sh/setup-bun@v2
       # rustup reads rust-toolchain.toml (1.97.0 + wasm32-unknown-unknown).
       - name: Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: actions/cache@v4
+        run: rustup toolchain install
+      # Two caches, each saved as soon as its contents exist, so a failing test does not throw
+      # away the compile work (actions/cache only saves when the whole job succeeds).
+      - name: Restore Holochain binaries
+        id: tools-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.hc-tools
+          key: hc-tools-${{ runner.os }}-${{ hashFiles('scripts/lib/tools.ts', 'rust-toolchain.toml') }}
+      - name: Restore cargo registry + target
+        id: cargo-cache
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            ${{ github.workspace }}/.hc-tools
             target
-          key: trailmesh-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: trailmesh-${{ runner.os }}-
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: cargo-${{ runner.os }}-
       - run: bun install --frozen-lockfile
-      # Installs holochain/hc 0.7.2 + kitsune2-bootstrap-srv 0.5.4 into HOLOCHAIN_BIN_DIR's root
-      # (cargo install --locked; cached above). Never uses public bootstrap/relay servers.
+      # Installs holochain/hc 0.7.2 + kitsune2-bootstrap-srv 0.5.4 into ~/.hc-tools
+      # (cargo install --locked; cached). Never uses public bootstrap/relay servers.
       - name: Holochain binaries
-        run: |
-          mkdir -p "$(dirname "$HOLOCHAIN_BIN_DIR")"
-          ln -sfn "$(dirname "$HOLOCHAIN_BIN_DIR")" "$HOME/.hc-tools"
-          npm run holochain:setup
+        run: npm run holochain:setup
+      - name: Save Holochain binaries
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.hc-tools
+          key: ${{ steps.tools-cache.outputs.cache-primary-key }}
       # trailmesh_integrity is excluded on purpose: wasm_error! embeds source line numbers, so
       # reformatting it changes the integrity WASM and therefore the DNA hash (verified locally).
       # Format it only together with a deliberate, announced DNA change.
@@ -67,3 +82,12 @@ jobs:
         run: cargo fmt --check -p activities -p profiles -p social -p clubs -p trailmesh_api -p trailmesh_sweettest
       - name: build, pack, Sweettest, real-process multi-agent tests
         run: npm run holochain:test
+      - name: Save cargo registry + target
+        if: ${{ !cancelled() && steps.cargo-cache.outputs.cache-hit != 'true' && hashFiles('workdir/trailmesh.happ') != '' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}

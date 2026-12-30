@@ -75,7 +75,7 @@ fixes were completed by the lead.
 | Unit/contract/privacy (vitest) | 110/110 |
 | Integrity unit tests | 21/21 |
 | `tsc --noEmit`, `vite build` | clean |
-| CI workflow | written, not executed |
+| CI workflow (GitHub Actions) | passing; [first run](https://github.com/ConorTttttt/Holorun/actions/runs/52644736894) 2026-12-30, same DNA hash as local builds |
 
 Details: `docs/TEST_REPORT.md`.
 
@@ -88,7 +88,6 @@ Details: `docs/TEST_REPORT.md`.
 - Remote map tiles and Google Fonts (M1/M2).
 - The production build has no conductor session broker: it needs a launcher (Holochain
   Launcher / Kangaroo) to provide app-websocket credentials. Not packaged.
-- The CI workflow was written but not executed (no GitHub runner here).
 - Garmin/device sync is not implemented (not simulated).
 
 ## Roadmap
@@ -96,7 +95,7 @@ Details: `docs/TEST_REPORT.md`.
    private club DNA (cloned cell with membrane proof); remove `restricted_unavailable`.
 2. Packaging: Kangaroo/Launcher webhapp, production session handling, signed releases.
 3. Self-host fonts and offer opt-in or self-hosted map tiles (M1/M2).
-4. Multi-agent club scenarios in Sweettest and real-process suites; run CI on GitHub.
+4. Multi-agent club scenarios in Sweettest and real-process suites.
 5. Membrane proofs or rate limits against spam (L7); moderation tooling.
 6. Device import pipelines (FIT/TCX) beyond GPX; real device sync only with vendor APIs.
 7. Cross-device identity and key recovery (owner decision).
