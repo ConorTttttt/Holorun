@@ -164,6 +164,17 @@ export interface PrivacyZone {
   createdAt: number;
 }
 
+/**
+ * Personal figures for on-device training analytics. Device-local only: kept in the vault and
+ * never part of a profile, entry, link, signal or zome payload.
+ */
+export interface TrainingSettings {
+  maxHeartRateBpm?: number;
+  restingHeartRateBpm?: number;
+  /** Cycling functional threshold power. */
+  thresholdPowerWatts?: number;
+}
+
 export interface VaultEncryptionConfig {
   enabled: boolean;
   saltB64: string;

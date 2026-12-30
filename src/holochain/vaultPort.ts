@@ -9,6 +9,7 @@ import type {
   HolochainRecord,
   PrivacyZone,
   PrivateActivityData,
+  TrainingSettings,
   VaultSummary,
 } from '../domain/types';
 import { NetworkVault } from '../privacy/NetworkVault';
@@ -27,6 +28,8 @@ export interface VaultPort {
   listPrivacyZones(): Promise<PrivacyZone[]>;
   savePrivacyZone(zone: PrivacyZone): Promise<PrivacyZone>;
   deletePrivacyZone(id: string): Promise<void>;
+  getTrainingSettings(): Promise<{ settings: TrainingSettings; locked: boolean }>;
+  saveTrainingSettings(settings: TrainingSettings): Promise<void>;
   isLocked(): Promise<boolean>;
   enableEncryption(passphrase: string): Promise<void>;
   lock(): Promise<void>;
@@ -68,6 +71,10 @@ export async function openVaultPort(scope: VaultScopeInput): Promise<VaultPort> 
     savePrivacyZone: async (zone) => vault.savePrivacyZone(zone),
     deletePrivacyZone: async (id) => {
       await vault.deletePrivacyZone(id);
+    },
+    getTrainingSettings: async () => vault.getTrainingSettings(),
+    saveTrainingSettings: async (settings) => {
+      await vault.saveTrainingSettings(settings);
     },
     isLocked: async () => {
       const state = await vault.getEncryptionState();

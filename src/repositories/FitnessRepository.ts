@@ -16,6 +16,7 @@ import type {
   PrivacyZone,
   PrivateActivityData,
   RepositoryEvent,
+  TrainingSettings,
   VaultSummary,
 } from '../domain/types';
 
@@ -110,6 +111,18 @@ export interface FitnessRepository {
   enableVaultEncryption(passphrase: string): Promise<void>;
   lockVault(): Promise<void>;
   unlockVault(passphrase: string): Promise<void>;
+
+  // On-device training analytics (never leaves the vault)
+  /**
+   * Reads one of the current agent's raw tracks from this device without any network call.
+   * `locked` when the vault is encrypted and locked; `data` absent when none is stored.
+   */
+  getPrivateActivityData(
+    originalActionHash: ActionHashB64,
+  ): Promise<{ data?: PrivateActivityData; locked: boolean }>;
+  getTrainingSettings(): Promise<{ settings: TrainingSettings; locked: boolean }>;
+  /** Replaces all training settings. Throws while the vault is locked. */
+  saveTrainingSettings(settings: TrainingSettings): Promise<void>;
 
   // Metadata & Export helpers
   getActiveDemoHub(): Promise<DemoHubMetadata | null>;

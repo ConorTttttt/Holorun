@@ -7,12 +7,15 @@ import {
 } from '../data/seed';
 import {
   createVaultEncryptionConfig,
+  decryptJson,
   decryptPrivateActivityData,
+  encryptJson,
   encryptPrivateActivityData,
   isEncryptedPayload,
   unlockVaultKey,
   VaultLockedError,
 } from '../domain/vaultCrypto';
+import { validateTrainingSettings } from '../domain/training';
 import type {
   ActionHashB64,
   ActivityEntry,
@@ -35,6 +38,7 @@ import type {
   PrivateTelemetryStatus,
   RepositoryEvent,
   RepositoryEventType,
+  TrainingSettings,
   VaultEncryptionConfig,
   VaultSummary,
 } from '../domain/types';
@@ -49,6 +53,8 @@ interface StoredMetaState {
   demoRecordHashes: string[];
   seededAt: number;
   vaultEncryption?: VaultEncryptionConfig;
+  /** Encrypted whenever `vaultEncryption` is enabled. */
+  trainingSettings?: TrainingSettings | EncryptedPayload;
 }
 
 interface StoredPrivateRecord {
@@ -107,6 +113,7 @@ interface TrailMeshDB extends DBSchema {
 
 const DB_NAME = 'trailmesh_local_v1';
 const DB_VERSION = 2;
+const TRAINING_SETTINGS_AAD = 'trailmesh.local-vault.v1|training';
 const DEFAULT_CONDUCTOR_URL = 'ws://localhost:8888';
 
 export class LocalFitnessRepository implements FitnessRepository {
@@ -808,6 +815,52 @@ export class LocalFitnessRepository implements FitnessRepository {
     this.emit('privacy_zones_changed');
   }
 
+  async getPrivateActivityData(
+    originalActionHash: ActionHashB64,
+  ): Promise<{ data?: PrivateActivityData; locked: boolean }> {
+    const db = await this.ensureSeeded();
+    const row = await db.get('privateData', originalActionHash);
+    if (!row) return { locked: false };
+    if (!isEncryptedPayload(row.data)) return { data: row.data, locked: false };
+    if (!this.vaultKey) return { locked: true };
+    return { data: await decryptPrivateActivityData(this.vaultKey, row.data), locked: false };
+  }
+
+  async getTrainingSettings(): Promise<{ settings: TrainingSettings; locked: boolean }> {
+    const db = await this.ensureSeeded();
+    const meta = await db.get('meta', 'app_meta');
+    if (meta?.vaultEncryption?.enabled && !this.vaultKey) return { settings: {}, locked: true };
+    const stored = meta?.trainingSettings;
+    if (!stored) return { settings: {}, locked: false };
+    if (!isEncryptedPayload(stored)) return { settings: stored, locked: false };
+    if (!this.vaultKey) return { settings: {}, locked: true };
+    return {
+      settings: await decryptJson<TrainingSettings>(this.vaultKey, stored, TRAINING_SETTINGS_AAD),
+      locked: false,
+    };
+  }
+
+  async saveTrainingSettings(settings: TrainingSettings): Promise<void> {
+    const clean = validateTrainingSettings(settings);
+    const db = await this.ensureSeeded();
+    const before = (await db.get('meta', 'app_meta'))?.vaultEncryption;
+    if (before?.enabled && !this.vaultKey) throw new VaultLockedError();
+    const stored =
+      before?.enabled && this.vaultKey
+        ? await encryptJson(this.vaultKey, clean, TRAINING_SETTINGS_AAD)
+        : clean;
+    // Re-read inside the transaction so a concurrent encryption change is never overwritten.
+    const tx = db.transaction('meta', 'readwrite');
+    const current = await tx.store.get('app_meta');
+    if (!current || current.vaultEncryption?.saltB64 !== before?.saltB64) {
+      await tx.done;
+      throw new VaultLockedError();
+    }
+    await tx.store.put({ ...current, trainingSettings: stored });
+    await tx.done;
+    this.emit('vault_changed');
+  }
+
   async getVaultSummary(): Promise<VaultSummary> {
     const db = await this.ensureSeeded();
     const [meta, currentAgent, allActivities, allPrivateRows, allZones] = await Promise.all([
@@ -910,7 +963,13 @@ export class LocalFitnessRepository implements FitnessRepository {
     const meta = await db.get('meta', 'app_meta');
     if (!meta) throw new LocalRepositoryError('Local vault metadata not found.');
 
+    const training = await this.getTrainingSettings();
+    if (training.locked) throw new VaultLockedError();
+
     const { config, key } = await createVaultEncryptionConfig(passphrase);
+    const trainingSettings = meta.trainingSettings
+      ? await encryptJson(key, training.settings, TRAINING_SETTINGS_AAD)
+      : undefined;
     const allPrivateRows = await db.getAll('privateData');
 
     const encryptedRows: StoredPrivateRecord[] = [];
@@ -938,6 +997,7 @@ export class LocalFitnessRepository implements FitnessRepository {
     await tx.objectStore('meta').put({
       ...meta,
       vaultEncryption: config,
+      trainingSettings,
     });
     for (const row of encryptedRows) {
       await tx.objectStore('privateData').put(row);
@@ -1017,6 +1077,7 @@ export class LocalFitnessRepository implements FitnessRepository {
       });
     }
 
+    const training = await this.getTrainingSettings();
     const payload = {
       schema: 'trailmesh.local-export.v0.2',
       exportedAt: new Date().toISOString(),
@@ -1027,6 +1088,7 @@ export class LocalFitnessRepository implements FitnessRepository {
       vaultUnlockedDuringExport: !meta?.vaultEncryption?.enabled || this.vaultKey !== null,
       profile: myProfile,
       privacyZones,
+      trainingSettings: training.locked ? { status: 'locked' } : training.settings,
       activities: exportedActivities,
     };
 

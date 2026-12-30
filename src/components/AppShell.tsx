@@ -38,6 +38,7 @@ const MOBILE_NAV_ITEMS: Array<{
   { id: 'home', label: 'Home', icon: Home },
   { id: 'activities', label: 'Activities', icon: Activity },
   { id: 'clubs', label: 'Clubs', icon: Users },
+  { id: 'training', label: 'Training', icon: BarChart3 },
   { id: 'vault', label: 'Vault', icon: HardDrive },
   { id: 'settings', label: 'Profile', icon: Settings },
 ];
@@ -284,7 +285,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         aria-label="Mobile navigation"
         className="lg:hidden fixed bottom-0 inset-x-0 z-30 pb-safe border-t border-[#E2E8F0] dark:border-[#25313D] bg-white/95 dark:bg-[#10171F]/95 backdrop-blur-md"
       >
-        <div className="h-14 grid grid-cols-5">
+        <div className="h-14 grid grid-cols-6">
           {MOBILE_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = activeNavId === item.id;

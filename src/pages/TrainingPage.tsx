@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { BarChart3, Milestone } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Lock } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -15,27 +15,62 @@ import {
   formatElevation,
   getActivityTypeLabel,
   getStartOfIsoWeekMs,
+  isCyclingSport,
   METRES_PER_KM,
   METRES_PER_MILE,
 } from '../domain/analytics';
-import type { ActivityEntry, ActivityType, HolochainRecord } from '../domain/types';
+import {
+  computeActivityLoad,
+  computeTrainingLoadSeries,
+  computeZoneTimes,
+  digestTelemetry,
+  HEART_RATE_ZONES,
+  POWER_ZONES,
+  startOfLocalDay,
+  type ActivityLoad,
+  type SensorDigest,
+} from '../domain/training';
+import type { ActivityEntry, ActivityType, HolochainRecord, TrainingSettings } from '../domain/types';
 import { useApp } from '../repositories/AppContext';
 import { HolochainDisconnectedState } from '../components/HolochainDisconnectedState';
+import { TrainingCalendar } from '../components/TrainingCalendar';
+import { TrainingLoadPanel } from '../components/TrainingLoadPanel';
+import { TrainingSettingsForm } from '../components/TrainingSettingsForm';
+import { HEART_RATE_BAR_CLASS, POWER_BAR_CLASS, ZoneBars } from '../components/ZoneBars';
 import { useRequestGuard } from '../components/useRequestGuard';
 import { userSafeMessage } from '../holochain/errors';
 
+const ZONE_DAYS = 28;
+/** Older activities no longer move a 42-day average, so their tracks are not read. */
+const LOAD_HISTORY_DAYS = 365;
+
+interface TrainingAnalytics {
+  settings: TrainingSettings;
+  locked: boolean;
+  digests: Map<string, SensorDigest>;
+}
+
+const cardClass =
+  'rounded-2xl border border-[#E2E8F0] dark:border-[#25313D] bg-white dark:bg-[#141C24] p-4 sm:p-6';
+const headingClass = 'text-base font-semibold text-[#0F172A] dark:text-[#F1F5F9]';
+const mutedClass = 'text-sm text-[#64748B] dark:text-[#94A3B8]';
+
 export function TrainingPage() {
-  const { repository, isRepositoryReady, unit, theme, dataVersion } = useApp();
+  const { repository, isRepositoryReady, unit, theme, dataVersion, navigate, openActivityDetail, showToast } =
+    useApp();
+  const [analytics, setAnalytics] = useState<TrainingAnalytics | null>(null);
   const [activities, setActivities] = useState<Array<HolochainRecord<ActivityEntry>>>([]);
   const [loading, setLoading] = useState(true);
 
   const [error, setError] = useState<string | null>(null);
   const beginRequest = useRequestGuard();
+  const shownFor = useRef<{ repository: unknown; agent: string } | null>(null);
 
   const loadActivities = useCallback(async () => {
     const isCurrent = beginRequest();
     if (!isRepositoryReady) {
       setActivities([]);
+      setAnalytics(null);
       setLoading(false);
       return;
     }
@@ -43,9 +78,34 @@ export function TrainingPage() {
     setError(null);
     try {
       const agent = await repository.getCurrentAgent();
+      if (!isCurrent()) return;
+      if (shownFor.current?.repository !== repository || shownFor.current.agent !== agent) {
+        // Never show one identity's results under another while the new ones load.
+        shownFor.current = { repository, agent };
+        setActivities([]);
+        setAnalytics(null);
+      }
       const list = await repository.listActivities({ author: agent });
       if (!isCurrent()) return;
       setActivities(list);
+      setLoading(false);
+
+      const { settings, locked } = await repository.getTrainingSettings();
+      const digests = new Map<string, SensorDigest>();
+      const cutoff = startOfLocalDay(Date.now(), -LOAD_HISTORY_DAYS);
+      if (!locked) {
+        // One at a time: raw tracks are large, and only the small digest is kept.
+        for (const { entry, meta } of list) {
+          if (!isCurrent()) return;
+          if (entry.startedAt < cutoff) continue;
+          const row = await repository
+            .getPrivateActivityData(meta.originalActionHash)
+            .catch(() => null); // one unreadable track must not hide the others
+          if (row?.data) digests.set(meta.originalActionHash, digestTelemetry(row.data.rawGpsTrack));
+        }
+      }
+      if (!isCurrent()) return;
+      setAnalytics({ settings, locked, digests });
     } catch (err) {
       if (isCurrent()) setError(userSafeMessage(err, 'Unable to load your training data.'));
     } finally {
@@ -56,6 +116,50 @@ export function TrainingPage() {
   useEffect(() => {
     void loadActivities();
   }, [loadActivities, dataVersion]);
+
+  const saveSettings = async (settings: TrainingSettings) => {
+    await repository.saveTrainingSettings(settings);
+    showToast('Training settings saved on this device.');
+  };
+
+  const loads = useMemo(() => {
+    const byHash = new Map<string, ActivityLoad>();
+    const scored: Array<{ startedAt: number; points: number }> = [];
+    let unscoredCount = 0;
+    let averagedCount = 0;
+    if (analytics && !analytics.locked) {
+      const cutoff = startOfLocalDay(Date.now(), -LOAD_HISTORY_DAYS);
+      for (const { entry, meta } of activities) {
+        if (entry.startedAt < cutoff) continue;
+        const load = computeActivityLoad(entry, analytics.digests.get(meta.originalActionHash), analytics.settings);
+        if (!load) {
+          unscoredCount += 1;
+          continue;
+        }
+        if (load.fromAverage) averagedCount += 1;
+        byHash.set(meta.originalActionHash, load);
+        scored.push({ startedAt: entry.startedAt, points: load.points });
+      }
+    }
+    return { byHash, series: computeTrainingLoadSeries(scored), unscoredCount, averagedCount };
+  }, [activities, analytics]);
+
+  const zones = useMemo(() => {
+    const cutoff = startOfLocalDay(Date.now(), 1 - ZONE_DAYS);
+    const heartRate: Array<Map<number, number>> = [];
+    const power: Array<Map<number, number>> = [];
+    for (const { entry, meta } of activities) {
+      const digest = analytics?.digests.get(meta.originalActionHash);
+      if (!digest || entry.startedAt < cutoff) continue;
+      heartRate.push(digest.hrSeconds);
+      if (isCyclingSport(entry.activityType)) power.push(digest.powerSeconds);
+    }
+    const { maxHeartRateBpm, thresholdPowerWatts } = analytics?.settings ?? {};
+    return {
+      heartRate: maxHeartRateBpm ? computeZoneTimes(heartRate, HEART_RATE_ZONES, maxHeartRateBpm) : null,
+      power: thresholdPowerWatts ? computeZoneTimes(power, POWER_ZONES, thresholdPowerWatts) : null,
+    };
+  }, [activities, analytics]);
 
   const weeklyBuckets = useMemo(() => {
     const thisWeekStart = getStartOfIsoWeekMs(Date.now());
@@ -126,6 +230,9 @@ export function TrainingPage() {
     );
   }
 
+  const hasZoneSettings = Boolean(
+    analytics?.settings.maxHeartRateBpm || analytics?.settings.thresholdPowerWatts,
+  );
   const distUnit = unit === 'metric' ? 'km' : 'mi';
   const gridStroke = theme === 'dark' ? '#25313D' : '#E2E8F0';
   const axisTick = theme === 'dark' ? '#94A3B8' : '#64748B';
@@ -138,19 +245,92 @@ export function TrainingPage() {
             Training
           </h1>
           <p className="text-sm text-[#64748B] dark:text-[#94A3B8] mt-0.5">
-            Five-week volume overview computed locally from your stored activities.
+            Computed on this device from your stored activities. Nothing here is shared.
           </p>
         </div>
-        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0F766E] dark:text-[#2DD4BF]">
-          <Milestone className="h-4 w-4" aria-hidden="true" />
-          Personalised load &amp; zones scheduled for v0.3
-        </span>
       </div>
 
       {error && (
         <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-700 dark:text-red-300">
           {error}
         </div>
+      )}
+
+      <TrainingCalendar
+        activities={activities}
+        loadByHash={loads.byHash}
+        unit={unit}
+        onOpenActivity={openActivityDetail}
+      />
+
+      {analytics?.locked ? (
+        <section className={cardClass}>
+          <h2 className={`${headingClass} flex items-center gap-2`}>
+            <Lock className="h-4 w-4" aria-hidden="true" />
+            Zones and Training Load
+          </h2>
+          <p className={`mt-1 ${mutedClass}`}>
+            These need the heart rate and power in your Data Vault, which is locked.{' '}
+            <button
+              type="button"
+              onClick={() => navigate('vault')}
+              className="font-medium text-[#0F766E] dark:text-[#2DD4BF] underline"
+            >
+              Unlock it
+            </button>{' '}
+            to see them.
+          </p>
+        </section>
+      ) : analytics ? (
+        <>
+          <section className={`${cardClass} space-y-5`}>
+            <div>
+              <h2 className={headingClass}>Training Load</h2>
+              {loads.series.length === 0 && (
+                <p className={`mt-1 ${mutedClass}`}>
+                  {hasZoneSettings
+                    ? 'No activity from the past year has the heart rate or power this needs.'
+                    : 'Add your maximum heart rate or threshold power below to see your training load.'}
+                </p>
+              )}
+            </div>
+            <TrainingLoadPanel
+              series={loads.series}
+              theme={theme}
+              unscoredCount={loads.unscoredCount}
+              averagedCount={loads.averagedCount}
+            />
+          </section>
+
+          <section className={`${cardClass} space-y-5`}>
+            <div>
+              <h2 className={headingClass}>Time in Zones</h2>
+              <p className={`mt-1 ${mutedClass}`}>
+                {!hasZoneSettings
+                  ? 'Enter your numbers to split your training into zones.'
+                  : zones.heartRate || zones.power
+                    ? 'Past 4 weeks, from recorded heart rate and power.'
+                    : 'No recorded heart rate or power in the past 4 weeks matches your settings.'}
+              </p>
+            </div>
+            {(zones.heartRate || zones.power) && (
+              <div className="grid items-start gap-8 lg:grid-cols-2">
+                {zones.heartRate && (
+                  <ZoneBars title="Heart rate" zones={zones.heartRate} valueUnit="bpm" barClass={HEART_RATE_BAR_CLASS} />
+                )}
+                {zones.power && (
+                  <ZoneBars title="Cycling power" zones={zones.power} valueUnit="W" barClass={POWER_BAR_CLASS} />
+                )}
+              </div>
+            )}
+            <div className="border-t border-[#E2E8F0] dark:border-[#25313D] pt-5">
+              <h3 className="mb-3 text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">Your numbers</h3>
+              <TrainingSettingsForm settings={analytics.settings} onSave={saveSettings} />
+            </div>
+          </section>
+        </>
+      ) : (
+        !error && <div className="h-56 rounded-2xl bg-[#F1F5F9] dark:bg-[#141C24] animate-pulse" />
       )}
 
       {/* 5-Week Volume Chart */}
@@ -228,20 +408,6 @@ export function TrainingPage() {
         </div>
       </section>
 
-      {/* Upcoming Training Capabilities */}
-      <section className="rounded-2xl border border-[#E2E8F0] dark:border-[#25313D] bg-white dark:bg-[#141C24] p-6">
-        <div className="flex items-start gap-3">
-          <BarChart3 className="h-5 w-5 text-[#2DD4BF] mt-0.5 shrink-0" aria-hidden="true" />
-          <div>
-            <h2 className="text-base font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-              Upcoming Training Analytics (v0.3)
-            </h2>
-            <p className="mt-1 text-sm text-[#475569] dark:text-[#94A3B8] leading-relaxed max-w-3xl">
-              Personalised heart-rate and power zone distributions, acute vs chronic training load (CTL/ATL), and an interactive training calendar will compute entirely client-side from your private telemetry vault without sharing raw biometric streams.
-            </p>
-          </div>
-        </div>
-      </section>
     </div>
   );
 }
