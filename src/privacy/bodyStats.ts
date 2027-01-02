@@ -2,7 +2,7 @@
  * Body stats = average heart rate, power and cadence. They are hidden from others unless the
  * athlete chooses to share them in the publish step.
  */
-import type { ActivityEntry } from '../domain/types';
+import type { ActivityEntry, ActivityVisibility } from '../domain/types';
 
 export type BodyStats = Pick<ActivityEntry, 'avgHeartRateBpm' | 'avgPowerWatts' | 'avgCadenceRpm'>;
 
@@ -31,13 +31,22 @@ export function resolveHideBiometrics(args: {
 }): boolean | undefined {
   if (!args.willBeShared) return args.current;
   if (args.shareBodyStats !== undefined) return !args.shareBodyStats;
-  return args.wasShared ? args.current : true;
+  return args.wasShared ? (args.current ?? true) : true;
 }
 
-/** Initial state of the publish step's "share" box: only on if already public and shared. */
-export function sharesBodyStatsAlready(
-  previous: Pick<ActivityEntry, 'visibility'> | null,
-  next: Pick<ActivityEntry, 'hideBiometrics'>,
+/** Whether everyone who will see the activity at `nextVisibility` could already see it. */
+export function wasSharedWith(
+  previous: Pick<ActivityEntry, 'visibility' | 'sharingStatus'> | null,
+  nextVisibility: ActivityVisibility,
 ): boolean {
-  return previous?.visibility === 'public' && next.hideBiometrics === false;
+  if (previous?.visibility === 'public') return true;
+  return previous?.sharingStatus === 'shared_followers' && nextVisibility === 'followers';
+}
+
+/** Initial state of the "share" box: only on if the same audience already sees the body stats. */
+export function sharesBodyStatsAlready(
+  previous: Pick<ActivityEntry, 'visibility' | 'sharingStatus'> | null,
+  next: Pick<ActivityEntry, 'visibility' | 'hideBiometrics'>,
+): boolean {
+  return wasSharedWith(previous, next.visibility) && next.hideBiometrics === false;
 }

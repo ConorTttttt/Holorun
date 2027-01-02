@@ -6,6 +6,7 @@ import type {
   AthleteProfileEntry,
   BackendMode,
   DemoHubMetadata,
+  FollowerSharingStatus,
   HiddenAthlete,
   HolochainRecord,
   NetworkErrorCode,
@@ -19,6 +20,7 @@ import { NATIVE_AGENT_LABEL, fetchRuntimeAgents, isValidAgentLabel } from '../ho
 import type { ParsedImportActivity } from '../domain/importers';
 import { isNativeApp } from '../mobile/native';
 import { ONLINE_MAPS_STORAGE_KEY, readOnlineMapsConsent } from '../components/basemap';
+import { endRelationship } from './endRelationship';
 import type { FitnessRepository } from './FitnessRepository';
 import { HolochainFitnessRepository } from './HolochainFitnessRepository';
 import { LocalFitnessRepository } from './LocalFitnessRepository';
@@ -51,6 +53,8 @@ interface AppContextValue {
   isRepositoryReady: boolean;
   /** Network Mode: connected but this agent has not created a profile yet. */
   networkProfileMissing: boolean;
+  /** Network Mode: this athlete's private-sharing settings; null while unknown or in demo mode. */
+  followerSharing: FollowerSharingStatus | null;
   /**
    * First-time setup guide. 'required': this network identity has not finished it, so it covers
    * the app until it is finished; 'review': reopened from Settings; 'closed' otherwise.
@@ -168,6 +172,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [currentProfile, setCurrentProfile] =
     useState<HolochainRecord<AthleteProfileEntry> | null>(null);
   const [activeDemoHub, setActiveDemoHub] = useState<DemoHubMetadata | null>(null);
+  const [followerSharing, setFollowerSharing] = useState<FollowerSharingStatus | null>(null);
   const [dataVersion, setDataVersion] = useState(0);
   const [isBootstrapping, setIsBootstrapping] = useState(true);
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
@@ -232,6 +237,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setCurrentAgent(agent);
         setCurrentProfile(profile);
         setActiveDemoHub(hub);
+        setFollowerSharing(null);
         if (profile) {
           setUnitFallback(profile.entry.unitPreference);
         }
@@ -244,11 +250,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!status.connected || !status.agentPubKey) {
         setCurrentAgent(null);
         setCurrentProfile(null);
+        setFollowerSharing(null);
         return;
       }
       const agent = status.agentPubKey;
-      const profile = await repository.getProfile(agent);
+      const [profile, sharing] = await Promise.all([
+        repository.getProfile(agent),
+        holochainRepoSingleton.getFollowerSharing(),
+      ]);
       if (!isCurrent()) return;
+      setFollowerSharing(sharing);
       setCurrentAgent(agent);
       setCurrentProfile(profile);
       if (profile) setUnitFallback(profile.entry.unitPreference);
@@ -522,14 +533,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     setBlockTarget(null);
-    try {
-      const following = await repository.listFollowing(await repository.getCurrentAgent());
-      if (following.includes(agent)) await repository.toggleFollow(agent);
-      showToast(`Blocked ${name}. You can undo this in Settings.`);
-    } catch {
-      showToast(`Blocked ${name}, but you may still follow them. To retry, unblock and block again.`);
-    }
-  }, [blockTarget, repository, showToast]);
+    const access = backendMode === 'holochain_network' ? holochainRepoSingleton : null;
+    const unfinished = await endRelationship(repository, access, agent);
+    showToast(
+      unfinished.stillFollower
+        ? `Blocked ${name}, but they may still see what you share with followers. To retry, remove them from your followers in Settings.`
+        : unfinished.stillFollowing
+          ? `Blocked ${name}, but you may still follow them. To retry, unblock and block again.`
+          : `Blocked ${name}. You can undo this in Settings.`,
+    );
+  }, [backendMode, blockTarget, repository, showToast]);
 
   const value = useMemo<AppContextValue>(
     () => ({
@@ -544,6 +557,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       connectionErrorCode,
       isRepositoryReady,
       networkProfileMissing,
+      followerSharing,
       setupGuide,
       openSetupGuide,
       finishSetupGuide,
@@ -602,6 +616,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       connectionErrorCode,
       isRepositoryReady,
       networkProfileMissing,
+      followerSharing,
       setupGuide,
       openSetupGuide,
       finishSetupGuide,

@@ -50,8 +50,10 @@ QA agent builds `tests/sweettest` (it compiles the whole conductor).
 1. Raw GPS, per-sample HR/power/cadence, original files, privacy-zone coordinates, vault
    salts/keys/passphrases never enter an entry, link, signal, log or network payload.
 2. Only `PublicActivity` content is public, and only after explicit user confirmation.
-3. `followers`/`club` visibility fails closed (private entry, `restricted_unavailable`) —
-   never silently downgraded to public.
+3. `followers`/`club` visibility is never silently downgraded to public. `followers` content may
+   leave the device only as an encrypted copy for approved followers, after explicit user
+   confirmation (`docs/PRIVATE_SHARING.md`). Otherwise, and always for `club`, it fails closed
+   (private entry, `restricted_unavailable`).
 4. UI filtering is not access control; integrity validation enforces authorship.
 5. Deletion withdraws discovery links and marks records deleted; it cannot erase copies other
    peers already hold. Say so wherever deletion or visibility changes are offered.
@@ -62,6 +64,7 @@ QA agent builds `tests/sweettest` (it compiles the whole conductor).
 Any change under `dnas/trailmesh/zomes/integrity/`, to `dna.yaml`, integrity dependencies or
 build flags changes the DNA hash (splits the network). Call it out in commits and reports;
 keep DNA changes in separate commits from UI/test changes.
+`dnas/sharing/` has its own hash: once released, changing its integrity zome splits that network.
 Formatting counts: `wasm_error!` embeds source line numbers, so running rustfmt on
 `trailmesh_integrity` changes the integrity WASM (verified 2026-12-11). Never run
 `cargo fmt --all`; format other crates with `cargo fmt -p <crate>`.

@@ -6,8 +6,6 @@ import {
   Lock,
   MessageSquare,
   Send,
-  UserCheck,
-  UserPlus,
 } from 'lucide-react';
 import {
   formatDistance,
@@ -30,12 +28,15 @@ import { getEntrySyncStatus } from './syncStatus';
 import { userSafeMessage } from '../holochain/errors';
 import { AthleteActionsMenu } from './AthleteActionsMenu';
 import { AthleteAvatar } from './AthleteAvatar';
+import { FollowLabel } from './FollowLabel';
 import { RoutePolylineSvg } from './RoutePolylineSvg';
 import { SportIcon } from './SportIcon';
 
 interface ActivityFeedCardProps {
   item: FeedItem;
   isFollowingAuthor: boolean;
+  /** A follow request is waiting for this athlete's approval. */
+  hasRequestedAuthor?: boolean;
   profilesByAgent: Map<string, HolochainRecord<AthleteProfileEntry>>;
   onToggleFollow: (agent: AgentPubKeyB64) => Promise<void>;
   onToggleKudos: (item: FeedItem) => Promise<void>;
@@ -44,6 +45,7 @@ interface ActivityFeedCardProps {
 export function ActivityFeedCard({
   item,
   isFollowingAuthor,
+  hasRequestedAuthor = false,
   profilesByAgent,
   onToggleFollow,
   onToggleKudos,
@@ -206,24 +208,20 @@ export function ActivityFeedCard({
               ev.stopPropagation();
               void onToggleFollow(meta.author);
             }}
-            aria-label={isFollowingAuthor ? `Unfollow ${authorName}` : `Follow ${authorName}`}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+            aria-label={
               isFollowingAuthor
+                ? `Unfollow ${authorName}`
+                : hasRequestedAuthor
+                  ? `Withdraw follow request to ${authorName}`
+                  : `Follow ${authorName}`
+            }
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              isFollowingAuthor || hasRequestedAuthor
                 ? 'border-[#CBD5E1] dark:border-[#25313D] text-[#475569] dark:text-[#94A3B8] hover:border-[#FF6B35]/50 hover:text-[#0F172A] dark:hover:text-[#F1F5F9]'
                 : 'border-[#FF6B35]/50 bg-[#FF6B35]/10 text-[#D94E1F] dark:text-[#FF8559] hover:bg-[#FF6B35]/20'
             }`}
           >
-            {isFollowingAuthor ? (
-              <>
-                <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                Following
-              </>
-            ) : (
-              <>
-                <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                Follow
-              </>
-            )}
+            <FollowLabel following={isFollowingAuthor} requested={hasRequestedAuthor} />
           </button>
         )}
       </div>

@@ -20,6 +20,7 @@ import type {
   PrivateActivityData,
   TrainingSettings,
 } from '../domain/types';
+import type { UnfinishedBlock } from '../repositories/endRelationship';
 import type { BackupActivity, ParsedBackup } from './backup';
 
 type HiddenEntry = Omit<HiddenAthlete, 'hiddenAt'>;
@@ -38,7 +39,8 @@ export interface RestoreTarget {
   listPlannedWorkouts(): Promise<PlannedWorkout[]>;
   addPlannedWorkouts(plans: PlannedWorkout[]): Promise<void>;
   listHiddenAthletes(): Promise<HiddenAthlete[]>;
-  hideAthlete(athlete: HiddenEntry): Promise<void>;
+  /** Mutes or blocks. A block also ends private access; returns what could not be ended. */
+  hideAthlete(athlete: HiddenEntry): Promise<UnfinishedBlock | null>;
   createPrivateActivity(entry: ActivityEntry, data?: PrivateActivityData): Promise<void>;
   listPrivacyZones(): Promise<PrivacyZone[]>;
   savePrivacyZone(zone: PrivacyZone): Promise<void>;
@@ -71,6 +73,10 @@ export interface RestoreResult {
   zonesAdded: number;
   plannedWorkoutsAdded: number;
   hiddenAthletesAdded: number;
+  /** Blocked, but may still open what the user shares with followers. */
+  stillFollowers: string[];
+  /** Blocked, but the user may still follow them. */
+  stillFollowing: string[];
   trainingSettingsRestored: boolean;
   profileRestored: boolean;
   failedTitles: string[];
@@ -177,6 +183,8 @@ export async function runRestore(
     zonesAdded: 0,
     plannedWorkoutsAdded: 0,
     hiddenAthletesAdded: 0,
+    stillFollowers: [],
+    stillFollowing: [],
     trainingSettingsRestored: false,
     profileRestored: false,
     failedTitles: [],
@@ -192,8 +200,11 @@ export async function runRestore(
   }
   for (const athlete of p.hidden) {
     await target.assertReady();
-    await target.hideAthlete(athlete);
+    const unfinished = await target.hideAthlete(athlete);
     result.hiddenAthletesAdded += 1;
+    const name = athlete.displayName ?? athlete.agent;
+    if (unfinished?.stillFollower) result.stillFollowers.push(name);
+    if (unfinished?.stillFollowing) result.stillFollowing.push(name);
   }
   if (p.plannedWorkouts.length > 0) {
     await target.assertReady();

@@ -48,6 +48,7 @@ import type {
   VaultEncryptionConfig,
   VaultSummary,
 } from '../domain/types';
+import { endRelationship } from './endRelationship';
 import type { FitnessRepository, PublishOptions } from './FitnessRepository';
 import { LocalRepositoryError } from '../holochain/errors';
 import { HiddenAthletesStore, HiddenLookup } from '../privacy/hiddenAthletes';
@@ -740,6 +741,10 @@ export class LocalFitnessRepository implements FitnessRepository {
     return true;
   }
 
+  async listRequestedFollows(): Promise<AgentPubKeyB64[]> {
+    return [];
+  }
+
   async listFollowing(agent: AgentPubKeyB64): Promise<AgentPubKeyB64[]> {
     const db = await this.ensureSeeded();
     const rows = await db.getAllFromIndex('follows', 'by-follower', agent);
@@ -1257,7 +1262,11 @@ export class LocalFitnessRepository implements FitnessRepository {
       listPlannedWorkouts: async () => (await this.getPlannedWorkouts()).plans,
       addPlannedWorkouts: (plans) => this.changePlannedWorkouts({ put: plans }),
       listHiddenAthletes: () => this.listHiddenAthletes(),
-      hideAthlete: (a) => this.setAthleteHidden(a.agent, a.level, a.displayName),
+      hideAthlete: async (a) => {
+        const unfinished = a.level === 'blocked' ? await endRelationship(this, null, a.agent) : null;
+        await this.setAthleteHidden(a.agent, a.level, a.displayName);
+        return unfinished;
+      },
       createPrivateActivity: async (entry, data) => {
         await this.createActivity({ ...entry, visibility: 'private' }, data);
       },

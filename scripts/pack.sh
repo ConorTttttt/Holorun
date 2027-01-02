@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pack the built zome WASM into workdir/trailmesh.dna and workdir/trailmesh.happ and print
+# Pack the built zome WASM into workdir/{trailmesh,sharing}.dna and workdir/trailmesh.happ and print
 # the DNA hash (as bundled, i.e. without the per-network seed the launcher sets at install).
 #
 #   npm run holochain:pack      (run npm run holochain:build first)
@@ -25,17 +25,26 @@ if [[ "$hc_version" != "$EXPECTED_HC" ]]; then
   exit 1
 fi
 
-for z in trailmesh_integrity activities profiles social clubs; do
+for z in trailmesh_integrity activities profiles social clubs sharing_integrity sharing; do
   if [[ ! -f "target/wasm32-unknown-unknown/release/${z}.wasm" ]]; then
     echo "pack: missing target/wasm32-unknown-unknown/release/${z}.wasm; run npm run holochain:build" >&2
     exit 1
   fi
 done
 
+# The sharing coordinator has a test-only `probe` feature with raw calls. Never ship it.
+if grep -aq "probe_try_all_keys" target/wasm32-unknown-unknown/release/sharing.wasm; then
+  echo "pack: sharing.wasm was built with the test-only probe feature; run npm run holochain:build" >&2
+  exit 1
+fi
+
 mkdir -p workdir
 "$hc_bin" dna pack dnas/trailmesh -o workdir/trailmesh.dna
+"$hc_bin" dna pack dnas/sharing -o workdir/sharing.dna
 "$hc_bin" app pack happ -o workdir/trailmesh.happ
+sharing_hash="$("$hc_bin" dna hash workdir/sharing.dna)"
 dna_hash="$("$hc_bin" dna hash workdir/trailmesh.dna)"
 echo "pack: workdir/trailmesh.dna   $(stat -c %s workdir/trailmesh.dna) bytes"
 echo "pack: workdir/trailmesh.happ  $(stat -c %s workdir/trailmesh.happ) bytes"
 echo "pack: DNA hash (bundle, no network seed): ${dna_hash}"
+echo "pack: sharing DNA hash (bundle, no network seed): ${sharing_hash}"

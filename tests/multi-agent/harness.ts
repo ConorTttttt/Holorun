@@ -5,8 +5,8 @@
  * real signed zome calls (@holochain/client 0.21.2). Secrets are never logged.
  */
 import { AppWebsocket, setSigningCredentials, WsClient, type CellId } from '@holochain/client';
-import { startDevNetwork, openAppSession, type DevNetwork } from '../../scripts/lib/network.ts';
-import { UI_CALLABLE_FUNCTIONS } from '../../src/holochain/contract';
+import { startDevNetwork, openAppSession, SHARING_ROLE_NAME, type DevNetwork } from '../../scripts/lib/network.ts';
+import { SHARING_CALLABLE_FUNCTIONS, SHARING_ZOME, UI_CALLABLE_FUNCTIONS } from '../../src/holochain/contract';
 
 export const ORIGIN = 'trailmesh-qa';
 export type Label = 'alice' | 'bob' | 'charlie';
@@ -24,7 +24,7 @@ async function closeApp(ws: AppWebsocket): Promise<void> {
 }
 
 export class RealNet {
-  readonly apps = new Map<Label, { ws: AppWebsocket; cellId: CellId }>();
+  readonly apps = new Map<Label, { ws: AppWebsocket; cellId: CellId; sharingCellId: CellId }>();
   constructor(readonly net: DevNetwork) {}
 
   static async start(): Promise<RealNet> {
@@ -44,13 +44,17 @@ export class RealNet {
     if (old) await closeApp(old.ws);
     const s = await openAppSession(this.net.agent(label), { origin: ORIGIN, functions: UI_CALLABLE_FUNCTIONS });
     setSigningCredentials(s.cellId, { capSecret: s.capSecret, keyPair: s.keyPair, signingKey: s.signingKey });
+    const sharing = await openAppSession(this.net.agent(label), {
+      origin: ORIGIN, functions: SHARING_CALLABLE_FUNCTIONS, role: SHARING_ROLE_NAME,
+    });
+    setSigningCredentials(sharing.cellId, { capSecret: sharing.capSecret, keyPair: sharing.keyPair, signingKey: sharing.signingKey });
     const ws = await AppWebsocket.connect({
       url: new URL(s.appWsUrl),
       token: s.token,
       wsClientOptions: { origin: ORIGIN },
       defaultTimeout: 120_000,
     });
-    this.apps.set(label, { ws, cellId: s.cellId });
+    this.apps.set(label, { ws, cellId: s.cellId, sharingCellId: sharing.cellId });
   }
 
   /** Close and forget an agent's app websocket (e.g. before stopping its conductor). */
@@ -63,7 +67,7 @@ export class RealNet {
   async call<T>(label: Label, zome: string, fn: string, payload: unknown): Promise<T> {
     const a = this.apps.get(label);
     if (!a) throw new Error(`${label} not connected`);
-    return (await a.ws.callZome({ cell_id: a.cellId, zome_name: zome, fn_name: fn, payload }, 120_000)) as T;
+    return (await a.ws.callZome({ cell_id: zome === SHARING_ZOME ? a.sharingCellId : a.cellId, zome_name: zome, fn_name: fn, payload }, 120_000)) as T;
   }
 
   /** Error text reduced to its TM_ code (raw conductor errors are never printed). */

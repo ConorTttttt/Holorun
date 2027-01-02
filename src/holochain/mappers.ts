@@ -257,7 +257,10 @@ export function toWireVisibility(v: ActivityVisibility): WireActivityVisibility 
   return v;
 }
 
-/** What the network will actually do with a requested visibility (API contract §6). */
+/**
+ * What the trailmesh network does with a requested visibility (API contract §6). The repository
+ * upgrades 'followers' to `shared_followers` once an encrypted copy really exists.
+ */
 export function expectedSharingStatus(v: ActivityVisibility): SharingStatus {
   if (v === 'public') return 'published';
   if (v === 'private') return 'private';
@@ -274,14 +277,27 @@ export function isVisibilityClassChange(from: ActivityVisibility, to: ActivityVi
 export const DEFAULT_UNIT_PREFERENCE: UnitPreference = 'metric';
 export const DEFAULT_WEEKLY_GOAL_KM = 0;
 
+export function mapProfileFields(
+  profile: WireAthleteProfile,
+): Pick<AthleteProfileEntry, 'displayName' | 'bio' | 'location' | 'avatarUrl' | 'favouriteSports'> {
+  return {
+    displayName: profile.display_name,
+    bio: profile.bio,
+    location: profile.location ?? undefined,
+    avatarUrl: profile.avatar_url ?? undefined,
+    favouriteSports: (profile.favourite_sports ?? []) as ActivityType[],
+  };
+}
+
+/** All a private athlete publishes: the name, so that others can find and ask to follow them. */
+export function nameOnlyProfile(profile: WireAthleteProfile): WireAthleteProfile {
+  return { display_name: profile.display_name, bio: '', location: null, avatar_url: null, favourite_sports: [] };
+}
+
 export function mapProfileRecord(record: WireProfileRecord): HolochainRecord<AthleteProfileEntry> {
   const prefs = record.preferences;
   const entry: AthleteProfileEntry = {
-    displayName: record.profile.display_name,
-    bio: record.profile.bio,
-    location: record.profile.location ?? undefined,
-    avatarUrl: record.profile.avatar_url ?? undefined,
-    favouriteSports: (record.profile.favourite_sports ?? []) as ActivityType[],
+    ...mapProfileFields(record.profile),
     unitPreference: (prefs?.unit_preference as UnitPreference | undefined) ?? DEFAULT_UNIT_PREFERENCE,
     weeklyDistanceGoalKm: prefs?.weekly_distance_goal_km ?? DEFAULT_WEEKLY_GOAL_KM,
   };

@@ -1,12 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Globe, Loader2, Lock } from 'lucide-react';
+import { AlertTriangle, Globe, Loader2, Lock, Users } from 'lucide-react';
 import type { ActivityEntry, PrivateActivityData } from '../domain/types';
 import { userSafeMessage } from '../holochain/errors';
 import type { PublicationPreview } from '../repositories/HolochainFitnessRepository';
 import { pickBodyStats } from '../privacy/bodyStats';
 import { useApp } from '../repositories/AppContext';
 
-export type VisibilityDialogKind = 'publish' | 'unpublish';
+export type VisibilityDialogKind = 'publish' | 'share' | 'unpublish' | 'unshare';
+
+const COPY = {
+  publish: { title: 'Publish this activity publicly?', confirm: 'Publish publicly', icon: Globe },
+  share: { title: 'Share this activity with your followers?', confirm: 'Share with followers', icon: Users },
+  unpublish: { title: 'Withdraw this published activity?', confirm: 'Make non-public', icon: Lock },
+  unshare: { title: 'Stop sharing this activity?', confirm: 'Stop sharing', icon: Lock },
+} as const;
 
 interface PublishConfirmDialogProps {
   open: boolean;
@@ -15,7 +22,9 @@ interface PublishConfirmDialogProps {
   entry: ActivityEntry | null;
   privateData?: PrivateActivityData;
   busy?: boolean;
-  /** True only when the activity is already public with its body stats shared. */
+  /** The activity being changed is public now ('share' then also withdraws it). */
+  wasPublished?: boolean;
+  /** True only when the same audience already sees its body stats. */
   initialShareBodyStats?: boolean;
   /** Receives the athlete's choice about sharing body stats. */
   onConfirm: (shareBodyStats: boolean) => void;
@@ -25,7 +34,8 @@ interface PublishConfirmDialogProps {
 /**
  * Network Mode only. 'publish': explicit confirmation of exactly what the sanitised public
  * summary will contain (computed by Agent 4's `buildPublicationPayload` via the repository).
- * 'unpublish': warning that withdrawing a published activity cannot erase replicated copies.
+ * 'share': the same for the encrypted copy approved followers receive. 'unpublish'/'unshare':
+ * warning that withdrawing an activity cannot erase copies others already have.
  */
 export function PublishConfirmDialog({
   open,
@@ -33,11 +43,14 @@ export function PublishConfirmDialog({
   entry,
   privateData,
   busy = false,
+  wasPublished = false,
   initialShareBodyStats = false,
   onConfirm,
   onCancel,
 }: PublishConfirmDialogProps) {
   const { holochainRepository } = useApp();
+  const showsContent = kind === 'publish' || kind === 'share';
+  const { title, confirm, icon: Icon } = COPY[kind];
   const [preview, setPreview] = useState<PublicationPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -54,7 +67,7 @@ export function PublishConfirmDialog({
 
   useEffect(() => {
     const entry = entryRef.current;
-    if (!open || kind !== 'publish' || !entry) {
+    if (!open || !showsContent || !entry) {
       setPreview(null);
       setPreviewError(null);
       return;
@@ -79,7 +92,7 @@ export function PublishConfirmDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, kind, entryKey, privateData, holochainRepository]);
+  }, [open, showsContent, entryKey, privateData, holochainRepository]);
 
   if (!open || !entry) return null;
 
@@ -98,22 +111,22 @@ export function PublishConfirmDialog({
       role="dialog"
       aria-modal="true"
       aria-labelledby="publish-confirm-title"
-      data-testid={kind === 'publish' ? 'publish-confirm-dialog' : 'unpublish-confirm-dialog'}
+      data-testid={`${kind}-confirm-dialog`}
     >
       <div className="w-full max-w-lg rounded-2xl border border-[#E2E8F0] dark:border-[#25313D] bg-white dark:bg-[#141C24] p-6 space-y-4 shadow-xl">
         <div className="flex items-start gap-3">
           <div
             className={`rounded-xl p-2.5 shrink-0 ${
-              kind === 'publish'
+              showsContent
                 ? 'bg-[#FF6B35]/10 text-[#FF6B35]'
                 : 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
             }`}
           >
-            {kind === 'publish' ? <Globe className="h-5 w-5" aria-hidden="true" /> : <Lock className="h-5 w-5" aria-hidden="true" />}
+            <Icon className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
             <h2 id="publish-confirm-title" className="text-base font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
-              {kind === 'publish' ? 'Publish this activity publicly?' : 'Withdraw this published activity?'}
+              {title}
             </h2>
             <p className="mt-1 text-sm text-[#475569] dark:text-[#94A3B8]">
               “{entry.title}”
@@ -121,12 +134,12 @@ export function PublishConfirmDialog({
           </div>
         </div>
 
-        {kind === 'publish' ? (
+        {showsContent ? (
           <div className="space-y-3 text-sm">
             <p className="text-[#475569] dark:text-[#94A3B8]">
-              A sanitised summary becomes a public entry on the TrailMesh network. Any peer can
-              read and keep a copy. Raw GPS, per-sample sensor data and original files are never
-              published.
+              {kind === 'publish'
+                ? 'A sanitised summary becomes a public entry on the TrailMesh network. Any peer can read and keep a copy. Raw GPS, per-sample sensor data and original files are never published.'
+                : 'An encrypted copy of a sanitised summary goes on the network. Only followers you approve can open it, including people you approve later. Others can tell that you shared something and when, but not what. Raw GPS, per-sample sensor data and original files are never sent.'}
             </p>
             {hasBodyStats && (
               <label className="flex items-start gap-3 rounded-xl border border-[#E2E8F0] dark:border-[#25313D] bg-[#F8FAFC] dark:bg-[#0B1015] px-3 py-2.5 cursor-pointer">
@@ -201,19 +214,26 @@ export function PublishConfirmDialog({
             ) : null}
             <p className="flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-px" aria-hidden="true" />
-              Deleting or making it private later withdraws it from feeds but cannot erase copies
-              other peers already received.
+              {kind === 'publish'
+                ? 'Deleting or making it private later withdraws it from feeds but cannot erase copies other peers already received.'
+                : `Withdrawing it later, or removing a follower, cannot take back what followers could already open.${
+                    wasPublished
+                      ? ' The public version will be withdrawn, but copies other peers already received cannot be erased.'
+                      : ''
+                  }`}
             </p>
           </div>
         ) : (
           <div className="space-y-2 text-sm text-[#475569] dark:text-[#94A3B8]" data-testid="unpublish-warning">
             <p>
-              The public record will be deleted and its discovery links withdrawn; a new private
-              record replaces it (kudos and comments stay with the old public record).
+              {kind === 'unpublish'
+                ? 'The public record will be deleted and its discovery links withdrawn; a new private record replaces it (kudos and comments stay with the old public record).'
+                : 'The encrypted copy will be withdrawn, so your followers no longer see it in their feed.'}
             </p>
             <p className="flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-px" aria-hidden="true" />
-              This withdraws it from feeds but cannot erase copies other peers already received.
+              This withdraws it from feeds but cannot erase copies {kind === 'unpublish' ? 'other peers' : 'followers'}
+              already received.
             </p>
           </div>
         )}
@@ -229,12 +249,12 @@ export function PublishConfirmDialog({
           </button>
           <button
             type="button"
-            data-testid={kind === 'publish' ? 'publish-confirm-button' : 'unpublish-confirm-button'}
+            data-testid={`${kind}-confirm-button`}
             onClick={() => onConfirm(shareBodyStats)}
-            disabled={busy || (kind === 'publish' && (loading || !preview))}
+            disabled={busy || (showsContent && (loading || !preview))}
             className="rounded-xl bg-[#FF6B35] hover:bg-[#FF7E4F] disabled:opacity-50 px-4 py-2 text-sm font-semibold text-[#0B1015] cursor-pointer"
           >
-            {busy ? 'Saving…' : kind === 'publish' ? 'Publish publicly' : 'Make non-public'}
+            {busy ? 'Saving…' : confirm}
           </button>
         </div>
       </div>

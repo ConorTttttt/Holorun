@@ -21,6 +21,8 @@ export interface NativeSession {
   appWebsocketUrl: string;
   token: number[];
   cellId: [string, string];
+  /** The sharing network's cell. */
+  sharing: { cellId: [string, string] };
   installedAppId: string;
   roleName: string;
   /** False when this build has no servers through which phones could find each other. */

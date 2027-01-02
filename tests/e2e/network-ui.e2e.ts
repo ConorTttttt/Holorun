@@ -418,7 +418,120 @@ async function main(): Promise<number> {
           document.querySelector('[data-testid="vault-public-activities"]')?.textContent?.trim() === '0',
         undefined, { timeout: 60_000 });
       if ((await added()) !== '0') throw new Error('a second restore should add nothing');
+      await bob.getByRole('button', { name: 'Cancel' }).click(); // Later steps use this page.
     });
+    const sealedTitle = `E2E followers ${Date.now().toString(36)}`;
+    const waitFor = async (page: Page, what: string, check: () => Promise<boolean>, secs = 120): Promise<void> => {
+      const deadline = Date.now() + secs * 1000;
+      while (!(await check())) {
+        if (Date.now() > deadline) throw new Error(`${what}: not seen after ${secs} s`);
+        await page.waitForTimeout(3_000);
+        await page.reload();
+        await page.waitForTimeout(2_000);
+      }
+    };
+    const shot = (page: Page, name: string) => page.screenshot({ path: path.join(OUT, `${name}.png`), fullPage: true });
+    await step('alice makes her profile private', async () => {
+      await openSettings(alice);
+      const bio = alice.getByTestId('profile-form').locator('#profile-bio');
+      await bio.fill('E2E secret bio');
+      await alice.getByTestId('profile-form').locator('button[type="submit"]').click();
+      await alice.waitForTimeout(1_500);
+      const sw = alice.getByTestId('private-profile-switch');
+      await sw.click();
+      await shot(alice, 'private-confirm');
+      await alice.getByTestId('private-profile-confirm-button').click();
+      await alice.waitForFunction(
+        () => document.querySelector('[data-testid="private-profile-switch"]')?.getAttribute('aria-checked') === 'true',
+        undefined, { timeout: 60_000 });
+      await alice.waitForTimeout(1_000);
+      if ((await bio.inputValue()) !== 'E2E secret bio') throw new Error('alice lost her own full profile');
+    }, alice);
+    await step('alice shares an activity with followers after seeing what is sent', async () => {
+      await alice.getByRole('button', { name: /Log Activity/ }).first().click();
+      await alice.locator('#activity-title').fill(sealedTitle);
+      await alice.locator('#activity-distance').fill('5');
+      await alice.locator('#duration-minutes').fill('30');
+      await alice.getByTestId('visibility-option-followers').click();
+      await alice.getByRole('button', { name: 'Save Activity' }).click();
+      const dialog = alice.getByTestId('share-confirm-dialog');
+      await dialog.waitFor({ timeout: 30_000 });
+      await alice.getByTestId('publish-preview').waitFor({ timeout: 30_000 });
+      await shot(alice, 'share-confirm');
+      await alice.getByTestId('share-confirm-button').click();
+      await dialog.waitFor({ state: 'detached', timeout: 60_000 });
+      const text = await (await cardFor(alice, sealedTitle, 'mine', 60)).textContent();
+      if (!text?.includes('Followers')) throw new Error('not labelled as shared with followers');
+    }, alice);
+    const aliceRow = () => bob.getByTestId('explore-profile').filter({ hasText: 'Alice E2E' });
+    await step('bob sees only alice\'s name and sends a request', async () => {
+      await waitFor(bob, 'name-only profile', async () => {
+        await gotoNav(bob, 'Explore');
+        await bob.waitForTimeout(2_000);
+        if ((await aliceRow().count()) !== 1) return false;
+        return !(await aliceRow().textContent())?.includes('E2E secret bio');
+      });
+      await aliceRow().getByTestId('follow-button').click();
+      await aliceRow().getByText('Requested').waitFor({ timeout: 60_000 });
+      await shot(bob, 'requested');
+    }, bob);
+    await step('alice approves bob', async () => {
+      await waitFor(alice, 'bob\'s request', async () => {
+        await openSettings(alice);
+        await alice.waitForTimeout(2_000);
+        return (await alice.getByTestId('follow-request').filter({ hasText: 'Bob E2E' }).count()) === 1;
+      });
+      await shot(alice, 'follow-request');
+      await alice.getByTestId('follow-request').getByRole('button', { name: 'Approve' }).click();
+      await alice.getByTestId('approved-follower').filter({ hasText: 'Bob E2E' }).waitFor({ timeout: 60_000 });
+    }, alice);
+    await step('bob reads the followers-only activity and alice\'s full profile', async () => {
+      const card = await cardFor(bob, sealedTitle, 'following', 150);
+      if (await card.getByTestId('kudos-button').isEnabled()) throw new Error('kudos offered on a private activity');
+      await waitFor(bob, 'full profile', async () => {
+        await gotoNav(bob, 'Explore');
+        await bob.waitForTimeout(2_000);
+        return (await aliceRow().textContent())?.includes('E2E secret bio') ?? false;
+      });
+      await shot(bob, 'following');
+    }, bob);
+    await step('alice removes bob from her followers', async () => {
+      await openSettings(alice);
+      await alice.getByTestId('approved-follower').getByRole('button', { name: 'Remove' }).click();
+      await shot(alice, 'remove-follower');
+      await alice.getByTestId('remove-follower-confirm').click();
+      await alice.getByText('Approved followers (0)').waitFor({ timeout: 60_000 });
+    }, alice);
+    await step('bob asks again, alice approves him and then blocks him: he is no longer a follower', async () => {
+      await gotoNav(bob, 'Explore');
+      const button = aliceRow().getByTestId('follow-button');
+      await button.click();
+      await bob.waitForFunction(
+        () => ![...document.querySelectorAll('[data-testid="explore-profile"]')].some((row) =>
+          row.textContent?.includes('Alice E2E') && /Requested|Following/.test(row.textContent)),
+        undefined, { timeout: 60_000 });
+      await button.click();
+      // Bob still holds the older key, so his own app shows "Following" and not "Requested".
+      await aliceRow().getByText('Following').waitFor({ timeout: 60_000 });
+      currentPage = alice;
+      await waitFor(alice, 'bob\'s second request', async () => {
+        await openSettings(alice);
+        await alice.waitForTimeout(2_000);
+        return (await alice.getByTestId('follow-request').filter({ hasText: 'Bob E2E' }).count()) === 1;
+      });
+      await alice.getByTestId('follow-request').getByRole('button', { name: 'Approve' }).click();
+      await alice.getByTestId('approved-follower').filter({ hasText: 'Bob E2E' }).waitFor({ timeout: 60_000 });
+      await gotoNav(alice, 'Explore');
+      const row = alice.getByTestId('explore-profile').filter({ hasText: 'Bob E2E' });
+      await row.getByTestId('athlete-actions').click();
+      await alice.getByTestId('athlete-block').click();
+      await shot(alice, 'block-dialog');
+      await alice.getByTestId('block-athlete-confirm').click();
+      await alice.getByTestId('block-athlete-dialog').waitFor({ state: 'detached', timeout: 60_000 });
+      await openSettings(alice);
+      await alice.getByText('Approved followers (0)').waitFor({ timeout: 60_000 });
+      await alice.getByTestId('hidden-athlete').filter({ hasText: 'Bob E2E' }).waitFor({ timeout: 30_000 });
+    }, bob);
     await aliceCtx.close();
     await bobCtx.close();
 

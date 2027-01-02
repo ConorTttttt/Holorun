@@ -35,6 +35,7 @@ fixes were completed by the lead.
 | Kudos (dedupe, remove) and comments | Done (verified) | Sweettest S5, S6; real-process S5, S6; browser e2e |
 | Clubs (create, update, join, leave, directory, member count) | Done (unverified at network level) | Coordinator compiles and passes clippy; no multi-agent club scenario was executed |
 | Followers/club visibility fails closed (`restricted_unavailable`) | Done (verified) | Sweettest S9 |
+| Private profile, follow requests and followers-only activities | Implemented, **no security review yet** | `docs/PRIVATE_SHARING.md` (tests listed there) |
 | Ownership from action authorship (coordinator + raw integrity writes) | Done (verified) | Sweettest `authorship` S4 14/14 (probe coordinator performs raw writes) |
 | Private entries never served to other agents | Done (verified at API level) | Sweettest S8; real-process S8 API checks. On-disk scan inconclusive: conductor DBs are encrypted |
 | Deletion withdraws discovery links | Done (verified) | Sweettest S13. Previously replicated copies cannot be erased; stated in UI and docs |
@@ -124,8 +125,7 @@ Details: `docs/TEST_REPORT.md`.
 - Account sync (Garmin Connect, Wahoo, ...) and Bluetooth sync are not built.
 
 ## Roadmap
-1. Restricted sharing: per-audience encryption (X25519 sealed boxes per follower) or a
-   private club DNA (cloned cell with membrane proof); remove `restricted_unavailable`.
+1. Private sharing: outside security review, then club sharing (still `restricted_unavailable`).
 2. Packaging: Kangaroo/Launcher webhapp, production session handling, signed releases.
 3. Downloadable regional maps so browsing reveals no location (M1).
 4. Multi-agent club scenarios in Sweettest and real-process suites.

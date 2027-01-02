@@ -11,10 +11,12 @@ const hash = (kind: number, fill: number) =>
   encodeHashToBase64(new Uint8Array([0x84, kind, 0x24, ...new Array<number>(36).fill(fill)]));
 const dna = hash(0x2d, 1);
 const agent = hash(0x20, 2);
+const sharingDna = hash(0x2d, 3);
 const response = {
   appWebsocketUrl: 'ws://127.0.0.1:4242',
   token: [1, 2, 3],
   cellId: [dna, agent],
+  sharing: { cellId: [sharingDna, agent] },
   installedAppId: 'trailmesh',
   roleName: 'trailmesh',
   hasServers: false,
@@ -29,11 +31,27 @@ describe('sessions in the installed app', () => {
     expect(invoke).toHaveBeenCalledWith('network_session');
     expect(session).toMatchObject({ agentPubKey: agent, dnaHash: dna, hasServers: false });
     expect(session.capSecret).toBeUndefined();
+    expect(encodeHashToBase64(session.sharing.cellId[0])).toBe(sharingDna);
+    expect(session.sharing.capSecret).toBeUndefined();
+  });
+
+  it('refuses an installed app without the sharing network', async () => {
+    invoke.mockResolvedValue({ ...response, sharing: undefined });
+    await expect(requestNativeRuntimeSession()).rejects.toMatchObject({ code: 'INCOMPATIBLE_APP' });
+  });
+
+  it('refuses a sharing cell of another agent', async () => {
+    invoke.mockResolvedValue({ ...response, sharing: { cellId: [sharingDna, hash(0x20, 4)] } });
+    await expect(requestNativeRuntimeSession()).rejects.toMatchObject({ code: 'INVALID_CONFIGURATION' });
   });
 
   it('still requires the secret from the dev broker', () => {
     expect(() => parseSessionResponse(response, 'alice')).toThrow(
       expect.objectContaining({ code: 'INVALID_CONFIGURATION' }),
+    );
+    const capSecret = Buffer.alloc(64, 1).toString('base64');
+    expect(() => parseSessionResponse({ ...response, capSecret }, 'alice')).toThrow(
+      expect.objectContaining({ code: 'INCOMPATIBLE_APP' }),
     );
   });
 

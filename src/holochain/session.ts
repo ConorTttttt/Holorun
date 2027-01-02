@@ -18,20 +18,29 @@ import { isNativeApp, nativeErrorCode, requestNativeSession } from '../mobile/na
 
 export const SESSION_ENDPOINT = '/__trailmesh/session';
 export const AGENTS_ENDPOINT = '/__trailmesh/agents';
-export const SESSION_REQUEST_TIMEOUT_MS = 10_000;
+/** The first session after a conductor starts compiles both networks' WASM (about 10 s on 4 cores). */
+export const SESSION_REQUEST_TIMEOUT_MS = 45_000;
 
 /** Stands in for the dev identity label, which the mobile app does not have. */
 export const NATIVE_AGENT_LABEL = 'this-phone';
 /** The first launch creates databases and keys and compiles the app's rules. */
 export const NATIVE_SESSION_TIMEOUT_MS = 180_000;
 
-/** Parsed, validated session. `capSecret` must stay in memory only. */
-export interface RuntimeSession {
-  appWebsocketUrl: string;
-  token: number[];
+/** Who issued the session: the dev broker, or the conductor inside the mobile app. */
+type SessionSource = 'broker' | 'native';
+
+interface CellAccess {
+  cellId: [Uint8Array, Uint8Array];
   /** Absent in the mobile app, which signs calls natively. */
   capSecret?: Uint8Array;
-  cellId: [Uint8Array, Uint8Array];
+}
+
+/** Parsed, validated session. Each `capSecret` must stay in memory only. */
+export interface RuntimeSession extends CellAccess {
+  appWebsocketUrl: string;
+  token: number[];
+  /** The sharing cell, with its own capability secret. */
+  sharing: CellAccess;
   installedAppId: string;
   roleName: string;
   agentLabel: string;
@@ -122,11 +131,25 @@ function isStr(v: unknown): v is string {
   return typeof v === 'string' && v.length > 0;
 }
 
+/**
+ * Decodes one cell and, for the dev broker, its capability secret; throws on any malformed part.
+ * The mobile app signs natively, so it must not hand the page a secret at all.
+ */
+function parseCellAccess(cell: unknown, secret: unknown, source: SessionSource): CellAccess {
+  if (!Array.isArray(cell) || !isStr(cell[0]) || !isStr(cell[1])) throw new Error('malformed');
+  const cellId: [Uint8Array, Uint8Array] = [decodeHash(cell[0], 'dna'), decodeHash(cell[1], 'agent')];
+  if (source === 'native') return { cellId };
+  if (!isStr(secret)) throw new Error('malformed');
+  const capSecret = standardBase64ToBytes(secret);
+  if (capSecret.length !== 64) throw new Error('malformed');
+  return { cellId, capSecret };
+}
+
 /** Validates the broker (or native) response shape. Exported for unit tests. */
 export function parseSessionResponse(
   body: unknown,
   requestedLabel: string,
-  source: 'broker' | 'native' = 'broker',
+  source: SessionSource = 'broker',
 ): RuntimeSession {
   const bad = () => new TrailMeshNetworkError('INVALID_CONFIGURATION');
   if (!body || typeof body !== 'object') throw bad();
@@ -147,27 +170,35 @@ export function parseSessionResponse(
   }
   const [dnaB64, agentB64] = b.cellId as unknown[];
   if (!isStr(dnaB64) || !isStr(agentB64)) throw bad();
-  let cellId: [Uint8Array, Uint8Array];
-  let capSecret: Uint8Array | undefined;
+  let main: CellAccess;
   try {
-    cellId = [decodeHash(dnaB64, 'dna'), decodeHash(agentB64, 'agent')];
-    if (source === 'broker') capSecret = standardBase64ToBytes(isStr(b.capSecret) ? b.capSecret : '');
+    main = parseCellAccess(b.cellId, b.capSecret, source);
   } catch {
     throw bad();
   }
-  if (capSecret && capSecret.length !== 64) throw bad();
   const installedAppId = isStr(b.installedAppId) ? b.installedAppId : '';
   const roleName = isStr(b.roleName) ? b.roleName : '';
   if (installedAppId !== INSTALLED_APP_ID || roleName !== ROLE_NAME) {
     throw new TrailMeshNetworkError('INCOMPATIBLE_APP');
   }
+  let sharing: RuntimeSession['sharing'];
+  try {
+    const s = b.sharing as { cellId?: unknown; capSecret?: unknown } | undefined;
+    sharing = parseCellAccess(s?.cellId, s?.capSecret, source);
+  } catch {
+    // An app bundle from before the sharing network: never run without it, because
+    // followers-only activities would have nowhere safe to go.
+    throw new TrailMeshNetworkError('INCOMPATIBLE_APP');
+  }
+  if ((b.sharing as { cellId: unknown[] }).cellId[1] !== agentB64) throw bad();
   if (isStr(b.agentPubKey) && b.agentPubKey !== agentB64) throw bad();
   if (isStr(b.dnaHash) && b.dnaHash !== dnaB64) throw bad();
   return {
     appWebsocketUrl: url.toString(),
     token: token as number[],
-    capSecret,
-    cellId,
+    capSecret: main.capSecret,
+    cellId: main.cellId,
+    sharing,
     installedAppId,
     roleName,
     agentLabel: isStr(b.agentLabel) ? b.agentLabel : requestedLabel,
@@ -179,7 +210,7 @@ export function parseSessionResponse(
 
 /**
  * Requests a session for `agentLabel`, authorising the given PUBLIC signing key. The broker
- * grants a signing capability limited to `UI_CALLABLE_FUNCTIONS`.
+ * grants signing capabilities limited to `UI_CALLABLE_FUNCTIONS` and `SHARING_CALLABLE_FUNCTIONS`.
  */
 export async function requestRuntimeSession(agentLabel: string, signingKey: Uint8Array): Promise<RuntimeSession> {
   if (!isValidAgentLabel(agentLabel)) throw new TrailMeshNetworkError('INVALID_CONFIGURATION');

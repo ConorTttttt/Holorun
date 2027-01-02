@@ -63,7 +63,7 @@ import { useRequestGuard } from '../components/useRequestGuard';
 import { DeletionRetentionNotice } from '../components/DeletionRetentionNotice';
 import { PublishConfirmDialog, type VisibilityDialogKind } from '../components/PublishConfirmDialog';
 import { sharesBodyStatsAlready } from '../privacy/bodyStats';
-import { requiredVisibilityDialog } from '../components/visibilityDialog';
+import { requiredVisibilityDialog, restrictedOutcome, showsContent, wasPublishedPublicly } from '../components/visibilityDialog';
 import { userSafeMessage } from '../holochain/errors';
 import { ActivityZonesPanel } from '../components/ActivityZonesPanel';
 import { ActivityRouteMap } from '../components/ActivityRouteMap';
@@ -107,6 +107,7 @@ export function ActivityDetailPage() {
   const {
     repository,
     backendMode,
+    followerSharing,
     isRepositoryReady,
     selectedActivityHash,
     currentAgent,
@@ -369,7 +370,7 @@ export function ActivityDetailPage() {
   ) => {
     if (!record) return;
     const nextVisibility = patch.visibility ?? record.entry.visibility;
-    const dialog = requiredVisibilityDialog(backendMode, record.entry, nextVisibility);
+    const dialog = requiredVisibilityDialog(backendMode, record.entry, nextVisibility, followerSharing?.enabled);
     if (dialog && !confirmed) {
       setPendingUpdate({ patch, kind: dialog, successMessage });
       return;
@@ -377,13 +378,12 @@ export function ActivityDetailPage() {
     try {
       const updated = await repository.updateActivity(record.meta.originalActionHash, patch, {
         confirmPublic: nextVisibility === 'public' && confirmed,
+        confirmFollowers: nextVisibility === 'followers' && confirmed,
         shareBodyStats,
       });
       setRecord(updated);
       if (isNetwork && (nextVisibility === 'followers' || nextVisibility === 'club')) {
-        showToast(
-          `${getVisibilityLabel(nextVisibility)} sharing is not available yet — this activity is kept private.`,
-        );
+        showToast(restrictedOutcome(updated.entry));
       } else {
         showToast(successMessage);
       }
@@ -400,7 +400,7 @@ export function ActivityDetailPage() {
       // The dialog has the final say, so describe what was actually chosen there.
       const message =
         'hideBiometrics' in patch ? biometricsMessage(!shareBodyStats) : successMessage;
-      await applyUpdate(patch, message, true, kind === 'publish' ? shareBodyStats : undefined);
+      await applyUpdate(patch, message, true, showsContent(kind) ? shareBodyStats : undefined);
     } finally {
       setUpdateBusy(false);
       setPendingUpdate(null);
@@ -594,7 +594,9 @@ export function ActivityDetailPage() {
     activePrivacyZoneCount > 0 && Boolean(privateData?.privacyZoneApplied) && hiddenPointsCount > 0;
 
   // Before an activity is shared there is nothing to hide: it is hidden by default on publishing.
-  const isShared = isNetwork ? entry.visibility === 'public' : entry.visibility !== 'private';
+  const isShared = isNetwork
+    ? entry.visibility === 'public' || entry.sharingStatus === 'shared_followers'
+    : entry.visibility !== 'private';
   const canDisplayBiometrics = isOwner || !entry.hideBiometrics;
   const showOverviewMapHiddenNotice =
     (isOwner && mapViewMode === 'public' && Boolean(entry.hideMap)) ||
@@ -614,6 +616,7 @@ export function ActivityDetailPage() {
         kind={pendingUpdate?.kind ?? 'publish'}
         entry={pendingUpdate ? { ...entry, ...pendingUpdate.patch } : null}
         busy={updateBusy}
+        wasPublished={wasPublishedPublicly(entry)}
         initialShareBodyStats={
           pendingUpdate !== null && sharesBodyStatsAlready(entry, { ...entry, ...pendingUpdate.patch })
         }
@@ -1678,7 +1681,7 @@ export function ActivityDetailPage() {
                       {isShared
                         ? 'Omit heart rate, power, and cadence from shared views while keeping them in your private vault.'
                         : isNetwork
-                          ? 'Hidden by default when you publish. You can choose to share them in the publish step.'
+                          ? 'Hidden by default when you share. You can choose to include them in the step where you confirm.'
                           : 'Hidden by default when you share this activity. You can change it here afterwards.'}
                     </p>
                   </div>

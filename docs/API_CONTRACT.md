@@ -111,8 +111,10 @@ No link ever points at, or is based on, a **private** entry.
 | `followers` | `PrivateActivity` (`visibility: followers`) | action metadata only | `restricted_unavailable` |
 | `club` | `PrivateActivity` (`visibility: club`) | action metadata only | `restricted_unavailable` |
 
-Restricted sharing is **not implemented** in this release: `followers`/`club` fail closed and
-are never published. `create_activity`/`update_activity` with `public` and
+`followers`/`club` content is never published by these zomes. For `followers`, the UI reports
+`shared_followers` instead when the separate `sharing` role holds an encrypted copy for approved
+followers (`docs/PRIVATE_SHARING.md`, functions in `SHARING_CALLABLE_FUNCTIONS`); `club` always
+fails closed. `create_activity`/`update_activity` with `public` and
 `confirm_public: false` → `TM_ERR:CONFIRMATION_REQUIRED`.
 
 Changing the visibility class (public ↔ non-public) deletes the old record (withdrawing its
@@ -220,7 +222,7 @@ The frontend turns these into `RepositoryEvent`s. No remote signals in v1.
 
 - 2026-12-30 (client only, no wire-format or DNA change): `PublishOptions.shareBodyStats`.
   Without it, an activity that becomes public is sent with `hide_biometrics: true` and no
-  heart rate, power or cadence averages.
+  heart rate, power or cadence averages. The same holds for a copy shared with followers.
 - v1 (2026-12-11): initial contract.
 - v1.2 (2026-12-11): error-code bounds (§8), club edge behaviour and scan bounds (§7).
 - v1.1 (2026-12-11): index-link tag validation rule (§4), `next_before` semantics (§10),

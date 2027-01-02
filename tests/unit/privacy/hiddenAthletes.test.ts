@@ -105,6 +105,7 @@ describe('Network Mode', () => {
     const replies: Record<string, (payload: Record<string, unknown>) => unknown> = {
       'social.get_social_summaries': () => [],
       'profiles.get_profiles': () => [],
+      'sharing.list_my_access': () => [],
     };
     vi.spyOn(repo.connection, 'call').mockImplementation((async (
       key: string,

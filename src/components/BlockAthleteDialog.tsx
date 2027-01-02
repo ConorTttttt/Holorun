@@ -59,17 +59,24 @@ export function BlockAthleteDialog() {
             You won&apos;t see their activities, comments, kudos or profile, or clubs they created
             that you haven&apos;t joined.
           </li>
+          {isNetwork && (
+            <li data-testid="block-removes-follower">
+              If you approved them as a follower, they&apos;re removed. They won&apos;t see anything
+              you share with followers from now on, but keep what they could already open.
+            </li>
+          )}
           <li>
-            If you follow them, you&apos;ll stop.
+            If you follow them or asked to, you&apos;ll stop.
             {isNetwork ? ' Other athletes can see that you unfollowed them.' : ''}
           </li>
           <li>The block is saved only on this device, and they aren&apos;t told.</li>
           {isNetwork && (
             <li data-testid="block-limits">
               <strong className="text-[#0F172A] dark:text-[#F1F5F9]">
-                They can still see your public activities and comment on them.
+                They can still see your public profile and activities, and comment on them.
               </strong>{' '}
-              Other athletes will see those comments. There is no central server that could stop this.
+              Other athletes will see those comments. There is no central server that could stop
+              this. To choose who sees your profile, make it private in Settings.
             </li>
           )}
         </ul>

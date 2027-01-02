@@ -34,6 +34,11 @@ import type { RestoreOptions, RestorePreview, RestoreResult } from '../privacy/r
 export interface PublishOptions {
   confirmPublic?: boolean;
   /**
+   * Same for visibility 'followers' once follower sharing is on: set only after the user has
+   * confirmed what approved followers will receive.
+   */
+  confirmFollowers?: boolean;
+  /**
    * The athlete's choice in the publish step: share average heart rate, power and cadence.
    * Omitted: hidden when an activity is first shared, unchanged if it already was shared.
    */
@@ -52,7 +57,9 @@ export interface PublishOptions {
  *
  * Network Mode semantics (v0.3, see docs/API_CONTRACT.md):
  * - `createActivity`/`updateActivity` with visibility 'public' publish a sanitised summary
- *   only after explicit confirmation by the caller (UI); followers/club fail closed (private).
+ *   only after explicit confirmation by the caller (UI). 'followers' stays private unless
+ *   follower sharing is on and confirmed, then approved followers get an encrypted copy of the
+ *   same summary. 'club' fails closed (private).
  * - `privateData` (raw telemetry) is stored only in the device-local Personal Data Vault.
  */
 export interface FitnessRepository {
@@ -93,8 +100,11 @@ export interface FitnessRepository {
   toggleKudos(activityHash: ActionHashB64): Promise<KudosLink[]>;
   listComments(activityHash: ActionHashB64): Promise<CommentRecord[]>;
   addComment(activityHash: ActionHashB64, body: string): Promise<CommentRecord>;
+  /** True when now following, or (private athlete, Network Mode) when a request was sent. */
   toggleFollow(targetAgent: AgentPubKeyB64): Promise<boolean>;
   listFollowing(agent: AgentPubKeyB64): Promise<AgentPubKeyB64[]>;
+  /** Athletes this user asked to follow privately and who have not approved yet. */
+  listRequestedFollows(): Promise<AgentPubKeyB64[]>;
 
   listProfiles(): Promise<Array<HolochainRecord<AthleteProfileEntry>>>;
   listClubs(): Promise<Array<HolochainRecord<ClubEntry>>>;

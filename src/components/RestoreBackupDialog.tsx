@@ -35,7 +35,7 @@ const LIST_CLASS =
 
 /** Mount while open. Nothing is written until the athlete confirms the review step. */
 export function RestoreBackupDialog({ onClose }: { onClose: () => void }) {
-  const { repository, backendMode, currentAgent, currentProfile } = useApp();
+  const { repository, backendMode, currentAgent, currentProfile, followerSharing } = useApp();
   const [step, setStep] = useState<Step>({ kind: 'choose' });
   const [error, setError] = useState<string | null>(null);
   const [restoreProfile, setRestoreProfile] = useState(false);
@@ -189,7 +189,9 @@ export function RestoreBackupDialog({ onClose }: { onClose: () => void }) {
               </span>
               <span className="block mt-0.5">
                 {currentProfile ? 'This replaces the profile you have here. ' : ''}
-                {isNetwork
+                {isNetwork && followerSharing?.privateProfile
+                  ? 'Your profile is private, so only your name becomes public. The rest goes encrypted to followers you approve. Units and goals stay private.'
+                  : isNetwork
                   ? 'Your name, bio, location, picture link and favourite sports become public on the network, and other people may keep copies. Units and goals stay private.'
                   : ''}
               </span>
@@ -346,6 +348,18 @@ export function RestoreBackupDialog({ onClose }: { onClose: () => void }) {
                 {count(step.result.failedTitles.length, 'activity', 'activities')} could not be restored:{' '}
                 {step.result.failedTitles.slice(0, 5).join(', ')}
                 {step.result.failedTitles.length > 5 ? ' and others' : ''}.
+              </p>
+            )}
+            {step.result.stillFollowers.length > 0 && (
+              <p role="alert" className="text-xs text-amber-700 dark:text-amber-300" data-testid="restore-still-followers">
+                Blocked, but may still see what you share with followers: {step.result.stillFollowers.join(', ')}. To
+                retry, remove them from your followers in Settings.
+              </p>
+            )}
+            {step.result.stillFollowing.length > 0 && (
+              <p className="text-xs text-amber-700 dark:text-amber-300">
+                Blocked, but you may still follow: {step.result.stillFollowing.join(', ')}. To retry, unblock and block
+                them again.
               </p>
             )}
             <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">

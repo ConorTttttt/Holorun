@@ -9,6 +9,8 @@ import type {
   CommentRecord,
   DemoHubMetadata,
   FeedItem,
+  FollowerSharingStatus,
+  FollowRequest,
   GetStrategy,
   HiddenAthlete,
   HideLevel,
@@ -47,7 +49,9 @@ import {
   mapClubRecord,
   mapCommentRecord,
   mapKudos,
+  mapProfileFields,
   mapProfileRecord,
+  nameOnlyProfile,
   profileEntryToWire,
   sanitisedSummaryToWire,
   signalZomeToEventType,
@@ -61,7 +65,7 @@ import {
   type PublicationReport,
   type SanitisedSummary,
 } from '../privacy/publication';
-import { pickBodyStats, resolveHideBiometrics, type BodyStats } from '../privacy/bodyStats';
+import { pickBodyStats, resolveHideBiometrics, wasSharedWith, type BodyStats } from '../privacy/bodyStats';
 import type { ParsedBackup } from '../privacy/backup';
 import {
   previewRestore,
@@ -72,6 +76,8 @@ import {
   type RestoreTarget,
 } from '../privacy/restore';
 import { assertSafeOutgoingPayload } from '../privacy/outgoingGuard';
+import { endRelationship } from './endRelationship';
+import { PrivateSharing } from './privateSharing';
 import { HiddenAthletesStore, HiddenLookup } from '../privacy/hiddenAthletes';
 
 const SIGNAL_COALESCE_MS = 250;
@@ -114,10 +120,15 @@ function hasRouteData(entry: ActivityEntry, privateData?: PrivateActivityData): 
  * - Every record, hash and author comes from the conductor; nothing is fabricated.
  * - Never falls back to Local Demo data; operations fail with typed `TrailMeshNetworkError`s.
  * - Raw telemetry goes only to the device-local NetworkVault, keyed by original action hash.
- * - Every outgoing payload passes `assertSafeOutgoingPayload` before `callZome`.
+ * - Every outgoing payload passes `assertSafeOutgoingPayload` before `callZome`; content for
+ *   followers passes it before it is encoded and encrypted (`privateSharing.ts`).
  */
 export class HolochainFitnessRepository implements FitnessRepository {
   readonly connection = new HolochainConnection();
+  private readonly sharing = new PrivateSharing(
+    (key, payload) => this.call(key, payload),
+    (key, payload) => this.connection.call(key, payload),
+  );
   private listeners = new Set<(event: RepositoryEvent) => void>();
   private vault: VaultPort | null = null;
   private vaultKey: string | null = null;
@@ -162,11 +173,13 @@ export class HolochainFitnessRepository implements FitnessRepository {
     if (info.state === 'connected' && identity !== this.identityKey) {
       this.identityKey = identity;
       this.observedRemoteAuthors.clear();
+      this.sharing.reset();
       this.closeVault();
     }
     if (info.state === 'idle') {
       this.identityKey = null;
       this.observedRemoteAuthors.clear();
+      this.sharing.reset();
       this.closeVault();
     }
     const stateChanged = info.state !== this.lastState;
@@ -235,10 +248,61 @@ export class HolochainFitnessRepository implements FitnessRepository {
     for (const a of authors) if (a && a !== self) this.observedRemoteAuthors.add(a);
   }
 
-  private mapActivities(records: WireActivityRecord[]): Array<HolochainRecord<ActivityEntry>> {
+  private async mapActivities(records: WireActivityRecord[]): Promise<Array<HolochainRecord<ActivityEntry>>> {
     const mapped = records.map(mapActivityRecord);
     this.observe(mapped.map((r) => r.meta.author));
+    // Followers-only records are private entries, so only the user's own ever get here.
+    await this.sharing.markShared(mapped);
     return mapped;
+  }
+
+  /**
+   * What a save needs beyond the trailmesh call: refuses to publish publicly from a private
+   * profile, and says whether approved followers will get a copy. Runs before anything is saved.
+   */
+  private async checkAudience(
+    entry: ActivityEntry,
+    options?: PublishOptions,
+    alreadyPublic = false,
+  ): Promise<{ shareWithFollowers: boolean }> {
+    if (entry.visibility !== 'public' && entry.visibility !== 'followers') return { shareWithFollowers: false };
+    const status = await this.sharing.statusOf(this.requireIdentity().agent);
+    if (entry.visibility === 'public') {
+      // Editing an older public activity stays possible, for example to hide its map.
+      if (status.privateProfile && !alreadyPublic) {
+        throw new TrailMeshNetworkError(
+          'INVALID_INPUT',
+          'Your profile is private. Share this activity with followers, or make your profile public in Settings first.',
+        );
+      }
+      return { shareWithFollowers: false };
+    }
+    if (status.enabled && options?.confirmFollowers !== true) {
+      throw new TrailMeshNetworkError('CONFIRMATION_REQUIRED', 'Sharing with followers requires explicit confirmation.');
+    }
+    return { shareWithFollowers: status.enabled };
+  }
+
+  /**
+   * Shares an encrypted copy of a saved followers-only activity. On failure the activity stays
+   * private and says so; an earlier copy is withdrawn, because it may show what was just hidden.
+   */
+  private async shareWithFollowers(record: HolochainRecord<ActivityEntry>, summary: SanitisedSummary): Promise<void> {
+    const hash = record.meta.originalActionHash;
+    try {
+      await this.sharing.publishActivity(hash, sanitisedSummaryToWire(summary));
+      record.entry.sharingStatus = 'shared_followers';
+    } catch {
+      record.entry.sharingStatus = 'restricted_unavailable';
+      try {
+        await this.sharing.withdrawActivity(hash);
+      } catch {
+        throw new TrailMeshNetworkError(
+          'CONDUCTOR_ERROR',
+          'The activity was saved, but the copy your followers see could not be updated. Try saving again.',
+        );
+      }
+    }
   }
 
   /**
@@ -398,16 +462,104 @@ export class HolochainFitnessRepository implements FitnessRepository {
     if (!rec) return null;
     const mapped = mapProfileRecord(rec);
     this.observe([mapped.meta.author]);
-    return mapped;
+    if (agent !== self) return (await this.sharing.withFullProfiles([mapped]))[0];
+    if (!(await this.sharing.statusOf(self)).privateProfile) return mapped;
+    // The user's own public profile holds only the name; the full one is the encrypted copy.
+    const full = await this.sharing.readProfile(self);
+    this.assertGeneration(generation);
+    return full ? { ...mapped, entry: { ...mapped.entry, ...mapProfileFields(full) } } : mapped;
   }
 
   async updateProfile(entry: AthleteProfileEntry): Promise<HolochainRecord<AthleteProfileEntry>> {
-    const { generation } = this.requireIdentity();
+    const { agent: self, generation } = this.requireIdentity();
     if (!entry.displayName.trim()) throw new TrailMeshNetworkError('INVALID_INPUT', 'Display name is required.');
-    const rec = await this.call('profiles.upsert_profile', profileEntryToWire(entry));
+    // If the setting cannot be read this throws, so a private profile is never published by mistake.
+    const { privateProfile } = await this.sharing.statusOf(self);
+    const { profile, preferences } = profileEntryToWire(entry);
+    if (privateProfile) await this.sharing.publishProfile(profile);
+    const rec = await this.call('profiles.upsert_profile', {
+      profile: privateProfile ? nameOnlyProfile(profile) : profile,
+      preferences,
+    });
     this.assertGeneration(generation);
     this.emit('profile_changed');
-    return mapProfileRecord(rec);
+    const mapped = mapProfileRecord(rec);
+    return privateProfile ? { ...mapped, entry: { ...mapped.entry, ...mapProfileFields(profile) } } : mapped;
+  }
+
+  // ------------------------------------------------------- private sharing ---
+
+  /** Network Mode extra: the user's own private-sharing settings. */
+  async getFollowerSharing(): Promise<FollowerSharingStatus> {
+    return this.sharing.statusOf(this.requireIdentity().agent);
+  }
+
+  /** Lets others ask for access. Shares nothing by itself. */
+  async enableFollowerSharing(): Promise<void> {
+    this.requireIdentity();
+    await this.sharing.enable();
+    this.emit('profile_changed');
+  }
+
+  /**
+   * Private: seals the full profile for approved followers, then overwrites the public one with
+   * the name only. Public (needs `confirmPublic`): publishes the full profile again. Each step is
+   * safe to repeat, so a failed switch can be retried. Earlier public versions cannot be recalled.
+   */
+  async setPrivateProfile(value: boolean, options?: PublishOptions): Promise<void> {
+    const { agent, generation } = this.requireIdentity();
+    if (!value && options?.confirmPublic !== true) throw new TrailMeshNetworkError('CONFIRMATION_REQUIRED');
+    const current = await this.getProfile(agent);
+    if (!current) throw new TrailMeshNetworkError('INVALID_INPUT', 'Create your athlete profile first.');
+    const { profile, preferences } = profileEntryToWire(current.entry);
+    if (value) {
+      await this.sharing.enable();
+      await this.sharing.publishProfile(profile);
+      // The flag goes first: from here on the full profile is read from the encrypted copy, so a
+      // retry after a failure can never seal the name-only version over it.
+      await this.sharing.setPrivateProfile(true);
+      await this.call('profiles.upsert_profile', { profile: nameOnlyProfile(profile), preferences });
+    } else {
+      await this.call('profiles.upsert_profile', { profile, preferences });
+      await this.sharing.withdrawProfile();
+      await this.sharing.setPrivateProfile(false);
+    }
+    this.assertGeneration(generation);
+    this.emit('profile_changed');
+  }
+
+  async listFollowRequests(): Promise<FollowRequest[]> {
+    const { generation } = this.requireIdentity();
+    const requests = await this.sharing.listRequests();
+    const hidden = await this.hiddenLookup();
+    this.assertGeneration(generation);
+    return requests.filter((r) => !hidden.isBlocked(r.requester));
+  }
+
+  /** Gives access to everything shared with followers, including earlier activities. */
+  async approveFollowRequest(request: ActionHashB64): Promise<void> {
+    this.requireIdentity();
+    await this.sharing.approve(request);
+    this.emit('social_changed');
+  }
+
+  async dismissFollowRequest(request: ActionHashB64): Promise<void> {
+    this.requireIdentity();
+    await this.sharing.dismiss(request);
+    this.emit('social_changed');
+  }
+
+  /** Athletes who can open what the user shares with followers. */
+  async listApprovedFollowers(): Promise<AgentPubKeyB64[]> {
+    this.requireIdentity();
+    return this.sharing.listFollowers();
+  }
+
+  /** Cuts off everything shared from now on; what they could already open stays open to them. */
+  async removeApprovedFollower(follower: AgentPubKeyB64): Promise<void> {
+    this.requireIdentity();
+    await this.sharing.removeFollower(follower);
+    this.emit('social_changed');
   }
 
   // ------------------------------------------------------------- activities ---
@@ -427,13 +579,14 @@ export class HolochainFitnessRepository implements FitnessRepository {
     if (isPublic && options?.confirmPublic !== true) {
       throw new TrailMeshNetworkError('CONFIRMATION_REQUIRED');
     }
+    const { shareWithFollowers } = await this.checkAudience(entry, options);
     const vault = await this.getVault();
     if (privateData && (await vault.isLocked())) throw new TrailMeshNetworkError('VAULT_LOCKED');
     const toSave: ActivityEntry = {
       ...entry,
       hideBiometrics: resolveHideBiometrics({
         wasShared: false,
-        willBeShared: isPublic,
+        willBeShared: isPublic || shareWithFollowers,
         current: entry.hideBiometrics,
         shareBodyStats: options?.shareBodyStats,
       }),
@@ -508,8 +661,12 @@ export class HolochainFitnessRepository implements FitnessRepository {
       }
     }
     this.assertGeneration(generation);
-    this.emit('activities_changed');
-    this.emit('vault_changed');
+    try {
+      if (shareWithFollowers) await this.shareWithFollowers(mapped, summary);
+    } finally {
+      this.emit('activities_changed');
+      this.emit('vault_changed');
+    }
     return hiddenStats ? { ...mapped, entry: { ...mapped.entry, ...hiddenStats } } : mapped;
   }
 
@@ -533,6 +690,11 @@ export class HolochainFitnessRepository implements FitnessRepository {
     isDemoData?: boolean;
   } | null> {
     const { agent: self, generation } = this.requireIdentity();
+    if (this.sharing.isSealedActivity(originalActionHash)) {
+      const sealed = await this.sharing.getActivity(originalActionHash);
+      this.assertGeneration(generation);
+      return sealed && { record: sealed, isDemoData: false };
+    }
     const resolved = await this.resolveActivityIdentity(originalActionHash);
     const rec = await this.call('activities.get_activity', {
       original_action_hash: fromActionHashB64(resolved),
@@ -545,6 +707,7 @@ export class HolochainFitnessRepository implements FitnessRepository {
     if (record.meta.author !== self) {
       return { record, isDemoData: false };
     }
+    await this.sharing.markShared([record]);
     const vault = await this.getVault();
     const telemetry = await vault.getTelemetry(record.meta.originalActionHash);
     const [ownRecord] = await this.withOwnBodyStats([record]);
@@ -573,10 +736,11 @@ export class HolochainFitnessRepository implements FitnessRepository {
         limit: LIMITS.pageLimitMax,
         strategy: (strategy ?? 'network') as WireGetStrategy,
       });
-      records = this.mapActivities(raw);
+      records = [...(await this.mapActivities(raw)), ...(await this.sharing.listActivities(filter.author))];
+      if (activityType) records = records.filter((r) => r.entry.activityType === activityType);
     } else {
       const raw = await this.call('activities.list_my_activities', { activity_type: activityType });
-      records = await this.withOwnBodyStats(this.mapActivities(raw));
+      records = await this.withOwnBodyStats(await this.mapActivities(raw));
     }
     this.assertGeneration(generation);
     const query = filter?.search?.trim().toLowerCase();
@@ -596,6 +760,7 @@ export class HolochainFitnessRepository implements FitnessRepository {
 
   async getActivityHistory(originalActionHash: ActionHashB64): Promise<Array<HolochainRecord<ActivityEntry>>> {
     const { generation } = this.requireIdentity();
+    if (this.sharing.isSealedActivity(originalActionHash)) return []; // Only the newest copy is shared.
     const resolved = await this.resolveActivityIdentity(originalActionHash);
     const raw = await this.call('activities.get_activity_history', fromActionHashB64(resolved));
     this.assertGeneration(generation);
@@ -628,9 +793,11 @@ export class HolochainFitnessRepository implements FitnessRepository {
     if (isPublic && options?.confirmPublic !== true) {
       throw new TrailMeshNetworkError('CONFIRMATION_REQUIRED');
     }
+    const { shareWithFollowers } = await this.checkAudience(merged, options, existing.entry.visibility === 'public');
+    await this.sharing.markShared([existing]);
     merged.hideBiometrics = resolveHideBiometrics({
-      wasShared: existing.entry.visibility === 'public',
-      willBeShared: isPublic,
+      wasShared: wasSharedWith(existing.entry, merged.visibility),
+      willBeShared: isPublic || shareWithFollowers,
       current: merged.hideBiometrics,
       shareBodyStats: options?.shareBodyStats,
     });
@@ -647,6 +814,10 @@ export class HolochainFitnessRepository implements FitnessRepository {
     });
     let out: Awaited<ReturnType<typeof send>>;
     try {
+      if (existing.entry.visibility === 'followers' && !shareWithFollowers) {
+        // Before the change, so a failure can only leave the activity shared with fewer people.
+        await this.sharing.withdrawActivity(existing.meta.originalActionHash);
+      }
       out = await send();
     } catch (err) {
       const outcomeUnknown =
@@ -670,7 +841,11 @@ export class HolochainFitnessRepository implements FitnessRepository {
       if (originalActionHash !== oldHash) await vault.setIdentityRedirect(originalActionHash, newHash);
       this.emit('vault_changed');
     }
-    this.emit('activities_changed');
+    try {
+      if (shareWithFollowers) await this.shareWithFollowers(updated, summary);
+    } finally {
+      this.emit('activities_changed');
+    }
     return (await this.withOwnBodyStats([updated]))[0];
   }
 
@@ -711,6 +886,7 @@ export class HolochainFitnessRepository implements FitnessRepository {
   async deleteActivity(originalActionHash: ActionHashB64): Promise<void> {
     const { generation } = this.requireIdentity();
     const resolved = await this.resolveActivityIdentity(originalActionHash);
+    await this.sharing.withdrawActivity(resolved);
     await this.call('activities.delete_activity', fromActionHashB64(resolved));
     this.assertGeneration(generation);
     try {
@@ -779,7 +955,12 @@ export class HolochainFitnessRepository implements FitnessRepository {
       scope === 'mine'
         ? await this.call('activities.list_my_activities', { activity_type: null })
         : await this.collectFeed(scope, hidden);
-    const records = (await this.withOwnBodyStats(this.mapActivities(raw))).sort((a, b) => b.entry.startedAt - a.entry.startedAt);
+    const records = await this.withOwnBodyStats(await this.mapActivities(raw));
+    if (scope === 'following') {
+      const sealed = await this.sharing.listActivities();
+      records.push(...sealed.filter((r) => !hidden.isHiddenFromFeeds(r.meta.author)));
+    }
+    records.sort((a, b) => b.entry.startedAt - a.entry.startedAt);
 
     const publicHashes = records
       .filter((r) => r.entry.sharingStatus === 'published')
@@ -801,7 +982,7 @@ export class HolochainFitnessRepository implements FitnessRepository {
     const profiles = new Map<string, HolochainRecord<AthleteProfileEntry>>();
     for (const part of chunk(authors, LIMITS.batchMax)) {
       const recs = await this.call('profiles.get_profiles', part.map((a) => fromAgentPubKeyB64(a)));
-      recs.map(mapProfileRecord).forEach((p) => profiles.set(p.meta.author, p));
+      (await this.sharing.withFullProfiles(recs.map(mapProfileRecord))).forEach((p) => profiles.set(p.meta.author, p));
     }
     this.assertGeneration(generation);
 
@@ -883,21 +1064,39 @@ export class HolochainFitnessRepository implements FitnessRepository {
     const target = fromAgentPubKeyB64(targetAgent);
     const following = (await this.call('social.get_following', fromAgentPubKeyB64(self))).map(toAgentPubKeyB64);
     const isFollowing = following.includes(targetAgent);
-    if (isFollowing) {
-      await this.call('social.unfollow', target);
+    const hasRequest = (await this.sharing.listAccess()).some((a) => a.owner === targetAgent);
+    if (isFollowing || hasRequest) {
+      if (hasRequest) await this.sharing.withdrawRequest(targetAgent);
+      if (isFollowing) await this.call('social.unfollow', target);
     } else {
-      await this.call('social.follow', target);
+      const theirs = await this.sharing.statusOf(targetAgent);
+      if (theirs.privateProfile) {
+        // A follow link is public; a request to a private athlete is all that is sent.
+        await this.sharing.request(targetAgent);
+      } else {
+        await this.call('social.follow', target);
+        // Public posts work without approval, so a failed request does not undo the follow.
+        if (theirs.enabled) await this.sharing.request(targetAgent).catch(() => undefined);
+      }
     }
     this.assertGeneration(generation);
     this.emit('social_changed');
-    return !isFollowing;
+    return !(isFollowing || hasRequest);
   }
 
   async listFollowing(agent: AgentPubKeyB64): Promise<AgentPubKeyB64[]> {
-    const { generation } = this.requireIdentity();
-    const raw = await this.call('social.get_following', fromAgentPubKeyB64(agent));
+    const { agent: self, generation } = this.requireIdentity();
+    const raw = (await this.call('social.get_following', fromAgentPubKeyB64(agent))).map(toAgentPubKeyB64);
+    const approved = agent === self ? (await this.sharing.listAccess()).filter((a) => a.approved) : [];
     this.assertGeneration(generation);
-    return raw.map(toAgentPubKeyB64);
+    return [...new Set([...raw, ...approved.map((a) => a.owner)])];
+  }
+
+  async listRequestedFollows(): Promise<AgentPubKeyB64[]> {
+    const { generation } = this.requireIdentity();
+    const pending = (await this.sharing.listAccess()).filter((a) => !a.approved);
+    this.assertGeneration(generation);
+    return pending.map((a) => a.owner);
   }
 
   async listFollowers(agent: AgentPubKeyB64): Promise<AgentPubKeyB64[]> {
@@ -911,7 +1110,8 @@ export class HolochainFitnessRepository implements FitnessRepository {
     const { generation } = this.requireIdentity();
     const raw = await this.call('profiles.list_profiles', { limit: LIMITS.directoryLimitMax });
     this.assertGeneration(generation);
-    const mapped = raw.map(mapProfileRecord);
+    const mapped = await this.sharing.withFullProfiles(raw.map(mapProfileRecord));
+    this.assertGeneration(generation);
     this.observe(mapped.map((p) => p.meta.author));
     const hidden = await this.hiddenLookup();
     return mapped.filter((p) => !hidden.isBlocked(p.meta.author));
@@ -1063,7 +1263,7 @@ export class HolochainFitnessRepository implements FitnessRepository {
 
   private async listOwnActivities(): Promise<Array<HolochainRecord<ActivityEntry>>> {
     const raw = await this.call('activities.list_my_activities', { activity_type: null });
-    return this.withOwnBodyStats(raw.map(mapActivityRecord));
+    return this.withOwnBodyStats(await this.mapActivities(raw));
   }
 
   async getVaultSummary(): Promise<VaultSummary> {
@@ -1096,12 +1296,12 @@ export class HolochainFitnessRepository implements FitnessRepository {
   }
 
   async exportLocalActivitiesJson(): Promise<string> {
-    const { generation } = this.requireIdentity();
+    const { agent, generation } = this.requireIdentity();
     const vault = await this.getVault();
     const own = await this.listOwnActivities();
-    const profile = await this.call('profiles.get_my_profile', null);
     const bundle = await vault.exportBundle(own, true, {
-      profile: profile ? mapProfileRecord(profile) : null,
+      // Through getProfile: a private profile's public record holds only the name.
+      profile: await this.getProfile(agent),
       hiddenAthletes: await this.listHiddenAthletes(),
     });
     this.assertGeneration(generation);
@@ -1130,7 +1330,13 @@ export class HolochainFitnessRepository implements FitnessRepository {
       listPlannedWorkouts: async () => (await vault.getPlannedWorkouts()).plans,
       addPlannedWorkouts: (plans) => vault.changePlannedWorkouts({ put: plans }),
       listHiddenAthletes: () => this.listHiddenAthletes(),
-      hideAthlete: (a) => this.setAthleteHidden(a.agent, a.level, a.displayName),
+      hideAthlete: async (a) => {
+        // As when blocking in the app, this also ends private access and follows. It goes first,
+        // because a restore that is run again skips athletes who are already on the list.
+        const unfinished = a.level === 'blocked' ? await endRelationship(this, this, a.agent) : null;
+        await this.setAthleteHidden(a.agent, a.level, a.displayName);
+        return unfinished;
+      },
       createPrivateActivity: async (entry, data) => {
         await this.createActivity({ ...entry, visibility: 'private' }, data, { keepEntryRoute: true });
       },

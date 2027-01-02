@@ -4,8 +4,8 @@ import { expectedSharingStatus } from '../holochain/mappers';
 
 /**
  * Honest sharing label for an activity. In Network Mode the label follows the record's real
- * `sharingStatus`: followers/club requests are kept private (restricted sharing unavailable)
- * and must never be described as shared.
+ * `sharingStatus`: a followers/club request counts as shared only when an encrypted copy for
+ * approved followers exists; otherwise it is private and must never be described as shared.
  */
 export function getEntrySyncStatus(
   entry: Pick<ActivityEntry, 'visibility' | 'sharingStatus'>,
@@ -18,9 +18,15 @@ export function getEntrySyncStatus(
   if (status === 'published') {
     return { label: 'Published to network (Public)', shortLabel: 'Published', isPrivate: false };
   }
+  if (status === 'shared_followers') {
+    return { label: 'Encrypted for approved followers', shortLabel: 'Followers', isPrivate: true };
+  }
   if (status === 'restricted_unavailable') {
     return {
-      label: `Kept private — ${getVisibilityLabel(entry.visibility)} sharing is not available yet`,
+      label:
+        entry.visibility === 'followers'
+          ? 'Kept private — not shared with followers'
+          : `Kept private — ${getVisibilityLabel(entry.visibility)} sharing is not available yet`,
       shortLabel: 'Private (restricted)',
       isPrivate: true,
     };
