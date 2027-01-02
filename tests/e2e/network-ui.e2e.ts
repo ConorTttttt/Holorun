@@ -636,8 +636,12 @@ async function main(): Promise<number> {
         if ((await aliceRow().count()) !== 1) return false;
         return !(await aliceRow().textContent())?.includes('E2E secret bio');
       });
-      await aliceRow().getByTestId('follow-button').click();
-      await aliceRow().getByText('Requested').waitFor({ timeout: 60_000 });
+      const button = aliceRow().getByTestId('follow-button');
+      await button.click();
+      // "Following" here would mean that a public follow was sent to a private athlete.
+      await aliceRow().getByText('Requested').waitFor({ timeout: 60_000 }).catch(async () => {
+        throw new Error(`the button shows "${await button.textContent()}" instead of "Requested"`);
+      });
       await shot(bob, 'requested');
     }, bob);
     await step('alice approves bob', async () => {
