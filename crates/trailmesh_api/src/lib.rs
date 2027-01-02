@@ -298,3 +298,24 @@ pub const UI_CALLABLE_FUNCTIONS: &[(&str, &str)] = &[
     ("clubs", "list_my_clubs"),
     ("clubs", "get_club_feed"),
 ];
+
+/// Every function of the `sharing` role's coordinator the UI session may call, on the sharing
+/// cell only. Must match `SHARING_CALLABLE_FUNCTIONS` in `src/holochain/contract.ts`.
+pub const SHARING_CALLABLE_FUNCTIONS: &[(&str, &str)] = &[
+    ("sharing", "enable_sharing"),
+    ("sharing", "set_private_profile"),
+    ("sharing", "get_sharing_info"),
+    ("sharing", "request_access"),
+    ("sharing", "withdraw_request"),
+    ("sharing", "list_my_access"),
+    ("sharing", "list_requests"),
+    ("sharing", "approve_request"),
+    ("sharing", "dismiss_request"),
+    ("sharing", "remove_follower"),
+    ("sharing", "list_followers"),
+    ("sharing", "collect_keys"),
+    ("sharing", "publish_sealed"),
+    ("sharing", "withdraw_sealed"),
+    ("sharing", "list_published"),
+    ("sharing", "list_sealed"),
+];

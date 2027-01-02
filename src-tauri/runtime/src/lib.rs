@@ -25,6 +25,8 @@ use tokio::sync::OnceCell;
 
 pub const APP_ID: &str = "trailmesh";
 pub const ROLE_NAME: &str = "trailmesh";
+/// Private profiles and followers-only activities, on a network of their own.
+pub const SHARING_ROLE_NAME: &str = "sharing";
 const TOKEN_EXPIRY_SECONDS: u64 = 30;
 const SIGNATURE_LIFETIME: Duration = Duration::from_secs(5 * 60);
 /// Nothing listens here, so a build without servers stays on the device. Leaving the URLs unset
@@ -93,10 +95,17 @@ pub struct Session {
     pub app_websocket_url: String,
     pub token: Vec<u8>,
     pub cell_id: (String, String),
+    pub sharing: SharingSession,
     pub installed_app_id: &'static str,
     pub role_name: &'static str,
     /// False when this build cannot reach anyone else.
     pub has_servers: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharingSession {
+    pub cell_id: (String, String),
 }
 
 #[derive(Serialize)]
@@ -115,8 +124,13 @@ pub struct Runtime {
 }
 
 struct App {
-    cell_id: CellId,
+    cells: Cells,
     port: u16,
+}
+
+struct Cells {
+    main: CellId,
+    sharing: CellId,
 }
 
 impl Runtime {
@@ -162,7 +176,7 @@ impl Runtime {
         let app = self
             .app
             .get_or_try_init(|| async {
-                let cell_id = ensure_app(&self.conductor, &self.happ, &self.network_seed).await?;
+                let cells = ensure_app(&self.conductor, &self.happ, &self.network_seed).await?;
                 let port = self
                     .conductor
                     .clone()
@@ -174,7 +188,7 @@ impl Runtime {
                     )
                     .await
                     .map_err(|_| RuntimeError::Session)?;
-                Ok(App { cell_id, port })
+                Ok(App { cells, port })
             })
             .await?;
         let issued = self
@@ -188,10 +202,10 @@ impl Runtime {
         Ok(Session {
             app_websocket_url: format!("ws://127.0.0.1:{}", app.port),
             token: issued.token,
-            cell_id: (
-                app.cell_id.dna_hash().to_string(),
-                app.cell_id.agent_pubkey().to_string(),
-            ),
+            cell_id: cell_id_strings(&app.cells.main),
+            sharing: SharingSession {
+                cell_id: cell_id_strings(&app.cells.sharing),
+            },
             installed_app_id: APP_ID,
             role_name: ROLE_NAME,
             has_servers: self.has_servers,
@@ -205,10 +219,18 @@ impl Runtime {
         fn_name: &str,
         payload: Vec<u8>,
     ) -> Result<SignedCall, RuntimeError> {
-        if !trailmesh_api::UI_CALLABLE_FUNCTIONS.contains(&(zome_name, fn_name)) {
+        // Each list is for one cell only, and the lists share no zome name.
+        let function = (zome_name, fn_name);
+        let for_sharing = trailmesh_api::SHARING_CALLABLE_FUNCTIONS.contains(&function);
+        if !for_sharing && !trailmesh_api::UI_CALLABLE_FUNCTIONS.contains(&function) {
             return Err(RuntimeError::FunctionNotAllowed);
         }
-        let cell_id = &self.app.get().ok_or(RuntimeError::Session)?.cell_id;
+        let cells = &self.app.get().ok_or(RuntimeError::Session)?.cells;
+        let cell_id = if for_sharing {
+            &cells.sharing
+        } else {
+            &cells.main
+        };
         let (nonce, expires_at) = fresh_call_window().ok_or(RuntimeError::Signing)?;
         let params = ZomeCallParams {
             provenance: cell_id.agent_pubkey().clone(),
@@ -228,6 +250,13 @@ impl Runtime {
             signature: signed.signature.0.to_vec(),
         })
     }
+}
+
+fn cell_id_strings(cell_id: &CellId) -> (String, String) {
+    (
+        cell_id.dna_hash().to_string(),
+        cell_id.agent_pubkey().to_string(),
+    )
 }
 
 fn fresh_call_window() -> Option<(holochain_nonce::Nonce256Bits, Timestamp)> {
@@ -278,7 +307,7 @@ async fn ensure_app(
     conductor: &ConductorHandle,
     happ: &[u8],
     network_seed: &str,
-) -> Result<CellId, RuntimeError> {
+) -> Result<Cells, RuntimeError> {
     let app_id = APP_ID.to_string();
     let info = conductor
         .get_app_info(&app_id)
@@ -315,15 +344,23 @@ async fn ensure_app(
         .await
         .map_err(|_| RuntimeError::AppInstall)?
         .ok_or(RuntimeError::AppInstall)?;
-    info.cell_info
-        .get(ROLE_NAME)
-        .into_iter()
-        .flatten()
-        .find_map(|cell| match cell {
-            CellInfo::Provisioned(cell) => Some(cell.cell_id.clone()),
-            _ => None,
-        })
-        .ok_or(RuntimeError::AppInstall)
+    let cell = |role: &str| {
+        info.cell_info
+            .get(role)
+            .into_iter()
+            .flatten()
+            .find_map(|cell| match cell {
+                CellInfo::Provisioned(cell) => Some(cell.cell_id.clone()),
+                _ => None,
+            })
+            .ok_or(RuntimeError::AppInstall)
+    };
+    Ok(Cells {
+        main: cell(ROLE_NAME)?,
+        // Missing in an app installed before the sharing network existed. Never run without it:
+        // followers-only activities would have nowhere safe to go.
+        sharing: cell(SHARING_ROLE_NAME)?,
+    })
 }
 
 #[cfg(test)]
@@ -446,7 +483,26 @@ mod tests {
                 .err(),
             Some(RuntimeError::FunctionNotAllowed)
         );
-        format!("{:?}", session.cell_id)
+
+        // Same identity, separate network, and only the released sharing functions.
+        assert_ne!(session.sharing.cell_id.0, session.cell_id.0);
+        assert_eq!(session.sharing.cell_id.1, session.cell_id.1);
+        let nothing = || ExternIO::encode(()).unwrap();
+        call(&runtime, "sharing", "enable_sharing", nothing()).await;
+        for (zome, function) in [
+            ("sharing", "probe_try_all_keys"),
+            ("sharing", "get_my_profile"),
+            ("profiles", "enable_sharing"),
+        ] {
+            assert_eq!(
+                runtime
+                    .sign_zome_call(zome, function, vec![0xc0])
+                    .await
+                    .err(),
+                Some(RuntimeError::FunctionNotAllowed)
+            );
+        }
+        format!("{:?} {:?}", session.cell_id, session.sharing.cell_id)
     }
 
     async fn reopen(dir: &std::path::Path) -> String {
@@ -457,7 +513,10 @@ mod tests {
         let nothing = ExternIO::encode(()).unwrap();
         let mine = call(&runtime, "profiles", "get_my_profile", nothing).await;
         assert!(String::from_utf8_lossy(mine.as_bytes()).contains("Phone"));
-        format!("{:?}", session.cell_id)
+        let nobody = ExternIO::encode(()).unwrap();
+        let followers = call(&runtime, "sharing", "list_followers", nobody).await;
+        assert!(followers.decode::<Vec<String>>().unwrap().is_empty());
+        format!("{:?} {:?}", session.cell_id, session.sharing.cell_id)
     }
 
     #[tokio::test]

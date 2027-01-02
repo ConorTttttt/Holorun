@@ -17,9 +17,9 @@ const typesRs = fs.readFileSync(path.join(integrityDir, 'types.rs'), 'utf8');
 
 const sharingRs = fs.readFileSync(path.join(root, 'dnas/sharing/zomes/coordinator/sharing/src/lib.rs'), 'utf8');
 
-function rustUiCallable(): Array<[string, string]> {
-  const block = /UI_CALLABLE_FUNCTIONS[^=]*=\s*&\[([\s\S]*?)\];/.exec(apiRs);
-  if (!block) throw new Error('UI_CALLABLE_FUNCTIONS not found in trailmesh_api');
+function rustCallable(name: 'UI_CALLABLE_FUNCTIONS' | 'SHARING_CALLABLE_FUNCTIONS'): Array<[string, string]> {
+  const block = new RegExp(`pub const ${name}[^=]*=\\s*&\\[([\\s\\S]*?)\\];`).exec(apiRs);
+  if (!block) throw new Error(`${name} not found in trailmesh_api`);
   return [...block[1].matchAll(/\(\s*"([a-z_]+)"\s*,\s*"([a-z_]+)"\s*\)/g)].map((m) => [m[1], m[2]]);
 }
 
@@ -37,7 +37,7 @@ function rustConst(name: string): number {
 
 describe('UI_CALLABLE_FUNCTIONS contract', () => {
   it('TypeScript list equals trailmesh_api::UI_CALLABLE_FUNCTIONS (same order)', () => {
-    const rust = rustUiCallable();
+    const rust = rustCallable('UI_CALLABLE_FUNCTIONS');
     expect(rust.length).toBeGreaterThan(30);
     expect(UI_CALLABLE_FUNCTIONS.map(([z, f]) => [z, f])).toEqual(rust);
   });
@@ -58,6 +58,9 @@ describe('SHARING_CALLABLE_FUNCTIONS contract', () => {
     expect(SHARING_CALLABLE_FUNCTIONS.map(([, f]) => f).sort()).toEqual(rust);
     expect(SHARING_CALLABLE_FUNCTIONS.every(([z]) => z === SHARING_ZOME)).toBe(true);
     expect(COORDINATOR_ZOMES as readonly string[]).not.toContain(SHARING_ZOME); // calls are routed by zome name
+  });
+  it('TypeScript list equals trailmesh_api::SHARING_CALLABLE_FUNCTIONS, which the mobile app signs for', () => {
+    expect(SHARING_CALLABLE_FUNCTIONS.map(([z, f]) => [z, f])).toEqual(rustCallable('SHARING_CALLABLE_FUNCTIONS'));
   });
   it('field sets of the sharing inputs and views', () => {
     expect(rustStructFields(sharingRs, 'PublishInput').sort()).toEqual(['body', 'kind', 'reference']);

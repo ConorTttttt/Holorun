@@ -23,6 +23,10 @@ Android app process
 - The conductor is pinned to the same version as the dev tooling. Update both together.
 - The app contains the packed hApp. A new version of the app does not yet update the zomes of an
   installed hApp; see "Not done yet".
+- The hApp has two networks: `trailmesh` and `sharing` (`docs/PRIVATE_SHARING.md`). Native code signs
+  for each from its own fixed list of functions. An app installed before `sharing` was added does not
+  open: save a backup in the old version, uninstall it, install the new one, then restore. That
+  creates a new identity.
 
 ## Build and test (Android)
 
