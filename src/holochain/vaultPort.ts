@@ -7,7 +7,10 @@ import type {
   ActionHashB64,
   ActivityEntry,
   AthleteProfileEntry,
+  HiddenAthlete,
   HolochainRecord,
+  PlannedWorkout,
+  PlannedWorkoutChange,
   PrivacyZone,
   PrivateActivityData,
   TrainingSettings,
@@ -39,6 +42,8 @@ export interface VaultPort {
   deletePrivacyZone(id: string): Promise<void>;
   getTrainingSettings(): Promise<{ settings: TrainingSettings; locked: boolean }>;
   saveTrainingSettings(settings: TrainingSettings): Promise<void>;
+  getPlannedWorkouts(): Promise<{ plans: PlannedWorkout[]; locked: boolean }>;
+  changePlannedWorkouts(change: PlannedWorkoutChange): Promise<void>;
   isLocked(): Promise<boolean>;
   enableEncryption(passphrase: string): Promise<void>;
   lock(): Promise<void>;
@@ -49,7 +54,7 @@ export interface VaultPort {
   exportBundle(
     own: Array<HolochainRecord<ActivityEntry>>,
     includeTelemetry: boolean,
-    profile: HolochainRecord<AthleteProfileEntry> | null,
+    extras: { profile: HolochainRecord<AthleteProfileEntry> | null; hiddenAthletes: readonly HiddenAthlete[] },
   ): Promise<string>;
   close(): void;
 }
@@ -100,6 +105,10 @@ export async function openVaultPort(scope: VaultScopeInput): Promise<VaultPort> 
     saveTrainingSettings: async (settings) => {
       await vault.saveTrainingSettings(settings);
     },
+    getPlannedWorkouts: async () => vault.getPlannedWorkouts(),
+    changePlannedWorkouts: async (change) => {
+      await vault.changePlannedWorkouts(change);
+    },
     isLocked: async () => {
       const state = await vault.getEncryptionState();
       return Boolean(state.enabled) && !state.unlocked;
@@ -118,8 +127,8 @@ export async function openVaultPort(scope: VaultScopeInput): Promise<VaultPort> 
     },
     resolveIdentity: async (hash) => (await vault.resolveIdentity(hash)) as ActionHashB64,
     summarise: async (own) => vault.summarise(own),
-    exportBundle: async (own, includeTelemetry, profile) =>
-      vault.exportBundle(own, { includeTelemetry, profile }),
+    exportBundle: async (own, includeTelemetry, extras) =>
+      vault.exportBundle(own, { includeTelemetry, ...extras }),
     close: () => {
       vault.close();
     },

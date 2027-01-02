@@ -67,13 +67,14 @@ fixes were completed by the lead.
 | AppContext, pages, publish/restricted/deletion notices | Done (verified) | tsc clean; browser e2e |
 | Network status in Settings (real agent key, DNA hash, connection state) | Done (verified) | Browser e2e asserts `uhCAk…`/`uhC0k…` from the live conductor |
 | Import from a plugged-in device folder (File System Access API, Chrome/Edge) | Partial | `tests/unit/deviceFolder`; exercised in Chromium against a simulated folder in Local Demo Mode (2026-12-30). Not tried with a real watch, a real folder picker or Network Mode |
-| Restore from backup (activities, raw tracks, privacy zones; optional profile, units and goals) | Done (verified) | `tests/unit/repositories/backupRestore.test.ts`; browser e2e: exported by Alice, restored by Bob on a second real conductor (2026-12-30, 17/17). No DNA change |
+| Save and restore backups (activities, raw tracks, hidden averages, privacy zones, training settings, muted/blocked athletes; optional profile, units and goals; optional file password) | Done (verified) | `tests/unit/repositories/backupRestore.test.ts`; browser e2e: exported by Alice, restored by Bob on a second real conductor with the password-protected file opened there too (2026-12-30, 21/21). No DNA change |
 | Local Demo Mode | Done (verified after fix) | QA bug B1 (infinite recursion in `syncStatus.ts`) fixed by lead; regression test added; production build renders all pages |
 | Training calendar, heart-rate/power zones, training load; settings kept in the vault | Done (verified in Local Demo; Network Mode unit only) | 2026-12-30: `tests/unit/domain/training.test.ts`, `tests/unit/privacy/trainingSettings.test.ts`; production build driven in headless Chromium (desktop light/dark, 375 px, vault locked). No DNA change |
 
 ### Added after v0.3
 | Feature | Status | Evidence |
 |---|---|---|
+| Planned and repeating workouts, kept in the vault; ticked off by matching activities; in backups | Done (verified in Local Demo; Network Mode unit only) | 2026-12-30: `tests/unit/domain/plannedWorkouts.test.ts`, `tests/unit/privacy/plannedWorkouts.test.ts`, `backupRestore.test.ts`; production build driven in headless Chromium (desktop, 375 px, GPX import, vault locked). No DNA change |
 | Mute and block (device-local, no DNA change) | Done; not run against a real conductor | `tests/unit/privacy/hiddenAthletes.test.ts`; Local Demo checked in a browser |
 
 ## Mobile app (Android first)

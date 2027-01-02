@@ -175,6 +175,40 @@ export interface TrainingSettings {
   thresholdPowerWatts?: number;
 }
 
+/** Repeats on chosen weekdays, every 1 to 4 weeks. */
+export interface WeeklyRepeat {
+  everyWeeks: number;
+  /** 0 = Monday … 6 = Sunday. */
+  weekdays: number[];
+  /** Last possible date (`YYYY-MM-DD`), included. Absent: repeats until deleted. */
+  until?: string;
+}
+
+/**
+ * A workout the athlete intends to do. Device-local only: kept in the vault and never part of
+ * an entry, link, signal or zome payload.
+ */
+export interface PlannedWorkout {
+  id: string;
+  activityType: ActivityType;
+  /** Local calendar date (`YYYY-MM-DD`) of the workout, or the earliest date when it repeats. */
+  date: string;
+  repeat?: WeeklyRepeat;
+  distanceMetres?: number;
+  durationSec?: number;
+  note?: string;
+  /** Dates of a repeating plan that the athlete called off. */
+  skippedDates?: string[];
+  /** Dates ticked by hand. Dates completed by a recorded activity are not stored. */
+  doneDates?: string[];
+}
+
+export interface PlannedWorkoutChange {
+  /** Added, or replaces the plan with the same id. */
+  put?: PlannedWorkout[];
+  remove?: string[];
+}
+
 export interface VaultEncryptionConfig {
   enabled: boolean;
   saltB64: string;

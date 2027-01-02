@@ -5,23 +5,40 @@
  * - Safe to run again after an interruption: activities already here are recognised.
  * - Every restored activity is private. Publishing stays a separate, confirmed step.
  * - Privacy zones go first, so a route is never saved before the zones that protect it.
+ * - A mute or block already set here wins over the one in the backup, and so do training settings.
  */
+import { pickBodyStats, type BodyStats } from './bodyStats';
+import { MAX_PLANNED_WORKOUTS } from '../domain/plannedWorkouts';
 import type {
   ActionHashB64,
   ActivityEntry,
   AthleteProfileEntry,
+  HiddenAthlete,
   HolochainRecord,
+  PlannedWorkout,
   PrivacyZone,
   PrivateActivityData,
+  TrainingSettings,
 } from '../domain/types';
 import type { BackupActivity, ParsedBackup } from './backup';
 
+type HiddenEntry = Omit<HiddenAthlete, 'hiddenAt'>;
+
 export interface RestoreTarget {
+  selfAgent: string;
   /** Throws unless the vault is writable and the identity is still the one restore began with. */
   assertReady(): Promise<void>;
   listOwnActivities(): Promise<Array<HolochainRecord<ActivityEntry>>>;
   listTelemetryHashes(): Promise<string[]>;
   putTelemetry(hash: ActionHashB64, data: PrivateActivityData): Promise<void>;
+  /** Absent when hidden averages stay in the activity itself (Local Demo Mode). */
+  putBodyStats?(hash: ActionHashB64, stats: BodyStats): Promise<void>;
+  getTrainingSettings(): Promise<TrainingSettings>;
+  saveTrainingSettings(settings: TrainingSettings): Promise<void>;
+  listPlannedWorkouts(): Promise<PlannedWorkout[]>;
+  addPlannedWorkouts(plans: PlannedWorkout[]): Promise<void>;
+  listHiddenAthletes(): Promise<HiddenAthlete[]>;
+  hideAthlete(athlete: HiddenEntry): Promise<void>;
   createPrivateActivity(entry: ActivityEntry, data?: PrivateActivityData): Promise<void>;
   listPrivacyZones(): Promise<PrivacyZone[]>;
   savePrivacyZone(zone: PrivacyZone): Promise<void>;
@@ -38,17 +55,23 @@ export interface RestoreOptions {
 
 export interface RestorePreview {
   newActivities: number;
-  /** Already here, but missing the raw track that the backup has. */
-  tracksToReattach: number;
+  /** Already here, but missing the raw track or hidden averages that the backup has. */
+  detailsToPutBack: number;
   alreadyHere: number;
   newZones: number;
+  newPlannedWorkouts: number;
+  newHiddenAthletes: number;
+  addsTrainingSettings: boolean;
 }
 
 export interface RestoreResult {
   activitiesAdded: number;
-  tracksReattached: number;
+  detailsPutBack: number;
   alreadyHere: number;
   zonesAdded: number;
+  plannedWorkoutsAdded: number;
+  hiddenAthletesAdded: number;
+  trainingSettingsRestored: boolean;
   profileRestored: boolean;
   failedTitles: string[];
 }
@@ -56,8 +79,11 @@ export interface RestoreResult {
 interface RestorePlan {
   zones: PrivacyZone[];
   create: BackupActivity[];
-  reattach: Array<{ hash: ActionHashB64; data: PrivateActivityData }>;
+  putBack: Array<{ hash: ActionHashB64; data?: PrivateActivityData; stats?: BodyStats }>;
   alreadyHere: number;
+  plannedWorkouts: PlannedWorkout[];
+  hidden: HiddenEntry[];
+  training?: TrainingSettings;
 }
 
 /** A restored activity gets a new identity, so re-runs recognise it by its recorded facts. */
@@ -85,7 +111,20 @@ async function plan(target: RestoreTarget, backup: ParsedBackup): Promise<Restor
     byFingerprint.set(key, [...(byFingerprint.get(key) ?? []), r]);
   }
 
-  const result: RestorePlan = { zones: [], create: [], reattach: [], alreadyHere: 0 };
+  const result: RestorePlan = { zones: [], create: [], putBack: [], alreadyHere: 0, plannedWorkouts: [], hidden: [] };
+  const plansHere = new Set((await target.listPlannedWorkouts()).map((p) => p.id));
+  result.plannedWorkouts = backup.plannedWorkouts
+    .filter((p) => !plansHere.has(p.id))
+    .slice(0, MAX_PLANNED_WORKOUTS - plansHere.size);
+  const listed = new Set<string>([target.selfAgent, ...(await target.listHiddenAthletes()).map((a) => a.agent)]);
+  for (const athlete of backup.hiddenAthletes) {
+    if (listed.has(athlete.agent)) continue;
+    listed.add(athlete.agent);
+    result.hidden.push(athlete);
+  }
+  if (backup.trainingSettings && Object.keys(await target.getTrainingSettings()).length === 0) {
+    result.training = backup.trainingSettings;
+  }
   for (const zone of backup.privacyZones) {
     if (zoneIds.has(zone.id)) continue;
     zoneIds.add(zone.id);
@@ -99,7 +138,11 @@ async function plan(target: RestoreTarget, backup: ParsedBackup): Promise<Restor
     }
     result.alreadyHere += 1;
     const hash = match.meta.originalActionHash;
-    if (item.privateData && !withTrack.has(hash)) result.reattach.push({ hash, data: item.privateData });
+    const data = withTrack.has(hash) ? undefined : item.privateData;
+    const statsMissing =
+      target.putBodyStats !== undefined && match.entry.hideBiometrics === true && !pickBodyStats(match.entry);
+    const stats = (statsMissing && pickBodyStats(item.entry)) || undefined;
+    if (data || stats) result.putBack.push({ hash, data, stats });
   }
   // Oldest first, so an interrupted restore leaves a gap at the recent end only.
   result.create.sort((a, b) => a.entry.startedAt - b.entry.startedAt);
@@ -111,9 +154,12 @@ export async function previewRestore(target: RestoreTarget, backup: ParsedBackup
   const p = await plan(target, backup);
   return {
     newActivities: p.create.length,
-    tracksToReattach: p.reattach.length,
+    detailsToPutBack: p.putBack.length,
     alreadyHere: p.alreadyHere,
     newZones: p.zones.length,
+    newPlannedWorkouts: p.plannedWorkouts.length,
+    newHiddenAthletes: p.hidden.length,
+    addsTrainingSettings: p.training !== undefined,
   };
 }
 
@@ -126,13 +172,16 @@ export async function runRestore(
   const p = await plan(target, backup);
   const result: RestoreResult = {
     activitiesAdded: 0,
-    tracksReattached: 0,
+    detailsPutBack: 0,
     alreadyHere: p.alreadyHere,
     zonesAdded: 0,
+    plannedWorkoutsAdded: 0,
+    hiddenAthletesAdded: 0,
+    trainingSettingsRestored: false,
     profileRestored: false,
     failedTitles: [],
   };
-  const total = p.create.length + p.reattach.length;
+  const total = p.create.length + p.putBack.length;
   let done = 0;
   options.onProgress?.(done, total);
 
@@ -141,10 +190,26 @@ export async function runRestore(
     await target.savePrivacyZone(zone);
     result.zonesAdded += 1;
   }
-  for (const { hash, data } of p.reattach) {
+  for (const athlete of p.hidden) {
     await target.assertReady();
-    await target.putTelemetry(hash, data);
-    result.tracksReattached += 1;
+    await target.hideAthlete(athlete);
+    result.hiddenAthletesAdded += 1;
+  }
+  if (p.plannedWorkouts.length > 0) {
+    await target.assertReady();
+    await target.addPlannedWorkouts(p.plannedWorkouts);
+    result.plannedWorkoutsAdded = p.plannedWorkouts.length;
+  }
+  if (p.training) {
+    await target.assertReady();
+    await target.saveTrainingSettings(p.training);
+    result.trainingSettingsRestored = true;
+  }
+  for (const { hash, data, stats } of p.putBack) {
+    await target.assertReady();
+    if (data) await target.putTelemetry(hash, data);
+    if (stats) await target.putBodyStats?.(hash, stats);
+    result.detailsPutBack += 1;
     options.onProgress?.((done += 1), total);
   }
   for (const item of p.create) {

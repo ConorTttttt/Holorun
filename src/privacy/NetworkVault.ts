@@ -3,7 +3,7 @@
  *
  * Device-local IndexedDB store for data that must never leave the device: raw telemetry
  * (`PrivateActivityData`), body stats hidden from the published summary, privacy-zone
- * coordinates, training settings and identity redirects.
+ * coordinates, training settings, planned workouts and identity redirects.
  *
  * Isolation: one database per (DNA hash, agent key) pair, named
  * `trailmesh_net_vault_v1::<first 32 hex of SHA-256("trailmesh.net-vault.v1|dna|agent")>`.
@@ -12,8 +12,8 @@
  * an access-control boundary (see SECURITY_MODEL.md, "malicious web content").
  *
  * Encryption (optional, user-enabled): PBKDF2-SHA256 → AES-GCM-256 via `vaultCrypto.ts`.
- * When enabled, telemetry, body stats, privacy zones AND training settings are encrypted at rest with additional
- * authenticated data binding them to this vault and record kind. The key lives only in
+ * When enabled, telemetry, body stats, privacy zones, training settings AND planned workouts are
+ * encrypted at rest with additional authenticated data binding them to this vault and record kind. The key lives only in
  * memory (non-extractable CryptoKey); passphrase and key are never persisted. While locked,
  * telemetry reads report `locked`, and zone reads/writes and telemetry writes throw
  * `VaultLockedError` — callers MUST treat that as "cannot publish a route" (fail closed).
@@ -35,6 +35,7 @@ import {
   VaultLockedError,
   type AadEncryptedPayload,
 } from '../domain/vaultCrypto';
+import { applyPlannedWorkoutChange } from '../domain/plannedWorkouts';
 import { validateTrainingSettings } from '../domain/training';
 import type {
   ActionHashB64,
@@ -42,7 +43,10 @@ import type {
   AgentPubKeyB64,
   AthleteProfileEntry,
   EncryptedPayload,
+  HiddenAthlete,
   HolochainRecord,
+  PlannedWorkout,
+  PlannedWorkoutChange,
   PrivacyZone,
   PrivateActivityData,
   PrivateTelemetryStatus,
@@ -83,6 +87,8 @@ interface VaultMetaRow {
   encryption?: VaultEncryptionConfig;
   /** Encrypted whenever `encryption` is enabled. */
   trainingSettings?: TrainingSettings | AadEncryptedPayload;
+  /** Encrypted whenever `encryption` is enabled. */
+  plannedWorkouts?: PlannedWorkout[] | AadEncryptedPayload;
 }
 
 interface TelemetryRow {
@@ -255,7 +261,7 @@ export class NetworkVault {
     if (this.#closed) throw new Error('Vault is closed.');
   }
 
-  #aad(kind: 'telemetry' | 'bodystats' | 'zone' | 'training', id?: string): string {
+  #aad(kind: 'telemetry' | 'bodystats' | 'zone' | 'training' | 'plans', id?: string): string {
     return `trailmesh.net-vault.v1|${this.#digest}|${kind}${id !== undefined ? `|${id}` : ''}`;
   }
 
@@ -472,6 +478,49 @@ export class NetworkVault {
     });
   }
 
+  // ---- planned workouts ----------------------------------------------------
+
+  async #decodePlannedWorkouts(meta: VaultMetaRow, key: CryptoKey | null): Promise<PlannedWorkout[] | null> {
+    const stored = meta.plannedWorkouts;
+    if (!stored) return [];
+    if (!isEncryptedPayload(stored)) return stored;
+    if (!key) return null;
+    return decryptJson<PlannedWorkout[]>(key, stored, this.#aad('plans'));
+  }
+
+  async getPlannedWorkouts(): Promise<{ plans: PlannedWorkout[]; locked: boolean }> {
+    this.#assertOpen();
+    const meta = await this.#meta();
+    if (meta.encryption?.enabled && !this.#key) return { plans: [], locked: true };
+    const plans = await this.#decodePlannedWorkouts(meta, this.#key);
+    return plans ? { plans, locked: false } : { plans: [], locked: true };
+  }
+
+  changePlannedWorkouts(change: PlannedWorkoutChange): Promise<void> {
+    return this.#serial(async () => {
+      this.#assertOpen();
+      for (;;) {
+        const before = await this.#meta();
+        const encrypted = Boolean(before.encryption?.enabled);
+        const plans = encrypted && !this.#key ? null : await this.#decodePlannedWorkouts(before, this.#key);
+        if (!plans) throw new VaultLockedError();
+        const next = applyPlannedWorkoutChange(plans, change);
+        const stored = encrypted && this.#key ? await encryptJson(this.#key, next, this.#aad('plans')) : next;
+        // Another tab may have written meanwhile: never undo its encryption, never drop its plans.
+        const tx = this.#db.transaction('meta', 'readwrite');
+        const current = await tx.store.get(META_ID);
+        if (!current || current.encryption?.saltB64 !== before.encryption?.saltB64) {
+          await tx.done;
+          throw new VaultLockedError();
+        }
+        const unchanged = JSON.stringify(current.plannedWorkouts) === JSON.stringify(before.plannedWorkouts);
+        if (unchanged) await tx.store.put({ ...current, plannedWorkouts: stored });
+        await tx.done;
+        if (unchanged) return;
+      }
+    });
+  }
+
   // ---- encryption ----------------------------------------------------------
 
   async getEncryptionState(): Promise<{ enabled: boolean; unlocked: boolean }> {
@@ -482,7 +531,8 @@ export class NetworkVault {
 
   /**
    * Enables encryption (or changes the passphrase when already enabled and unlocked) and
-   * re-encrypts all telemetry, body stats, zones and training settings. Passphrase and key are never persisted.
+   * re-encrypts all telemetry, body stats, zones, training settings and planned workouts.
+   * Passphrase and key are never persisted.
    */
   enableEncryption(passphrase: string): Promise<void> {
     return this.#serial(async () => {
@@ -527,9 +577,14 @@ export class NetworkVault {
       const trainingSettings = meta.trainingSettings
         ? await encryptJson(key, training, this.#aad('training'))
         : undefined;
+      const plans = await this.#decodePlannedWorkouts(meta, oldKey);
+      if (!plans) throw new VaultLockedError();
+      const plannedWorkouts = meta.plannedWorkouts
+        ? await encryptJson(key, plans, this.#aad('plans'))
+        : undefined;
 
       const tx = this.#db.transaction(['meta', 'telemetry', 'bodyStats', 'zones'], 'readwrite');
-      await tx.objectStore('meta').put({ ...meta, encryption: config, trainingSettings });
+      await tx.objectStore('meta').put({ ...meta, encryption: config, trainingSettings, plannedWorkouts });
       for (const row of newTelemetry) await tx.objectStore('telemetry').put(row);
       for (const row of newBodyStats) await tx.objectStore('bodyStats').put(row);
       for (const row of newZones) await tx.objectStore('zones').put(row);
@@ -690,6 +745,7 @@ export class NetworkVault {
       includeTelemetry: boolean;
       includePrivacyZones?: boolean;
       profile?: HolochainRecord<AthleteProfileEntry> | null;
+      hiddenAthletes?: readonly HiddenAthlete[];
     },
   ): Promise<string> {
     this.#assertOpen();
@@ -743,6 +799,13 @@ export class NetworkVault {
       trainingSettings = training.locked ? { status: 'locked' } : training.settings;
     }
 
+    let plannedWorkouts: PlannedWorkout[] | { status: 'excluded' | 'locked' } = { status: 'excluded' };
+    if (includeTelemetry) {
+      const planned = await this.getPlannedWorkouts();
+      if (planned.locked) lockedItems.push('plannedWorkouts');
+      plannedWorkouts = planned.locked ? { status: 'locked' } : planned.plans;
+    }
+
     const redirects = (await this.#db.getAll('redirects')).map((r) => ({ from: r.from, to: r.to }));
 
     const bundle = {
@@ -752,7 +815,7 @@ export class NetworkVault {
       scope: { dnaHash: this.#scope.dnaHash, agentPubKey: this.#scope.agentPubKey },
       notice:
         includeTelemetry || includeZones
-          ? 'Contains sensitive device-local data (raw GPS/sensor telemetry, training settings and/or privacy-zone locations). Store it securely; it is NOT encrypted.'
+          ? 'Contains sensitive device-local data (raw GPS/sensor telemetry, training settings, planned workouts, muted and blocked athletes and/or privacy-zone locations). Anyone who can read this text can read all of it.'
           : 'Contains your activity summaries only.',
       vault: {
         encryptionEnabled: enabled,
@@ -764,6 +827,8 @@ export class NetworkVault {
       profile: opts.profile ?? null,
       privacyZones,
       trainingSettings,
+      plannedWorkouts,
+      hiddenAthletes: opts.hiddenAthletes ?? [],
       identityRedirects: redirects,
       activities,
     };

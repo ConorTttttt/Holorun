@@ -15,6 +15,8 @@ import type {
   HolochainRecord,
   KudosLink,
   NetworkStatus,
+  PlannedWorkout,
+  PlannedWorkoutChange,
   PrivacyZone,
   PrivateActivityData,
   RepositoryEvent,
@@ -1040,6 +1042,25 @@ export class HolochainFitnessRepository implements FitnessRepository {
     this.emit('vault_changed');
   }
 
+  async getPlannedWorkouts(): Promise<{ plans: PlannedWorkout[]; locked: boolean }> {
+    const { generation } = this.requireIdentity();
+    const vault = await this.getVault();
+    const result = await vault.getPlannedWorkouts();
+    this.assertGeneration(generation);
+    return result;
+  }
+
+  async changePlannedWorkouts(change: PlannedWorkoutChange): Promise<void> {
+    const vault = await this.getVault();
+    try {
+      await vault.changePlannedWorkouts(change);
+    } catch (err) {
+      if (isVaultLockedError(err)) throw new TrailMeshNetworkError('VAULT_LOCKED');
+      throw err;
+    }
+    this.emit('vault_changed');
+  }
+
   private async listOwnActivities(): Promise<Array<HolochainRecord<ActivityEntry>>> {
     const raw = await this.call('activities.list_my_activities', { activity_type: null });
     return this.withOwnBodyStats(raw.map(mapActivityRecord));
@@ -1079,7 +1100,10 @@ export class HolochainFitnessRepository implements FitnessRepository {
     const vault = await this.getVault();
     const own = await this.listOwnActivities();
     const profile = await this.call('profiles.get_my_profile', null);
-    const bundle = await vault.exportBundle(own, true, profile ? mapProfileRecord(profile) : null);
+    const bundle = await vault.exportBundle(own, true, {
+      profile: profile ? mapProfileRecord(profile) : null,
+      hiddenAthletes: await this.listHiddenAthletes(),
+    });
     this.assertGeneration(generation);
     return bundle;
   }
@@ -1090,6 +1114,7 @@ export class HolochainFitnessRepository implements FitnessRepository {
     const { agent, dnaHash } = this.requireIdentity();
     const vault = await this.getVault();
     return {
+      selfAgent: agent,
       assertReady: async () => {
         if (await vault.isLocked()) throw new TrailMeshNetworkError('VAULT_LOCKED');
         // A reconnect is fine; another person's identity is not.
@@ -1099,6 +1124,13 @@ export class HolochainFitnessRepository implements FitnessRepository {
       listOwnActivities: () => this.listOwnActivities(),
       listTelemetryHashes: () => vault.listTelemetryHashes(),
       putTelemetry: (hash, data) => vault.putTelemetry(hash, data),
+      putBodyStats: (hash, stats) => vault.putBodyStats(hash, stats),
+      getTrainingSettings: async () => (await vault.getTrainingSettings()).settings,
+      saveTrainingSettings: (settings) => this.saveTrainingSettings(settings),
+      listPlannedWorkouts: async () => (await vault.getPlannedWorkouts()).plans,
+      addPlannedWorkouts: (plans) => vault.changePlannedWorkouts({ put: plans }),
+      listHiddenAthletes: () => this.listHiddenAthletes(),
+      hideAthlete: (a) => this.setAthleteHidden(a.agent, a.level, a.displayName),
       createPrivateActivity: async (entry, data) => {
         await this.createActivity({ ...entry, visibility: 'private' }, data, { keepEntryRoute: true });
       },
@@ -1130,6 +1162,7 @@ export class HolochainFitnessRepository implements FitnessRepository {
       this.emit('activities_changed');
       this.emit('vault_changed');
       this.emit('social_changed');
+      this.emit('hidden_athletes_changed');
       if (options?.restoreProfile) this.emit('profile_changed');
     }
   }
