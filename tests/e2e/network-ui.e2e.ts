@@ -181,6 +181,55 @@ async function cardFor(page: Page, title: string, scope: 'community' | 'mine' | 
   }
 }
 
+/** A ten-minute run earlier today at a steady heart rate, as a watch would export it. */
+function heartRateRunTcx(bpm: number): string {
+  const midnight = new Date();
+  midnight.setHours(0, 0, 0, 0);
+  // Clamped to today, because the training calendar opens on today.
+  const start = Math.max(midnight.getTime(), Date.now() - 15 * 60_000);
+  const iso = (sec: number): string => new Date(start + sec * 1000).toISOString();
+  const points = Array.from({ length: 121 }, (_, i) =>
+    `<Trackpoint><Time>${iso(i * 5)}</Time><Position><LatitudeDegrees>${(-30.5 + i * 0.000135).toFixed(6)}</LatitudeDegrees>` +
+    `<LongitudeDegrees>-15.25</LongitudeDegrees></Position><DistanceMeters>${i * 15}</DistanceMeters>` +
+    `<HeartRateBpm><Value>${bpm}</Value></HeartRateBpm></Trackpoint>`).join('');
+  return '<?xml version="1.0" encoding="UTF-8"?>' +
+    '<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"><Activities>' +
+    `<Activity Sport="Running"><Id>${iso(0)}</Id><Lap StartTime="${iso(0)}"><TotalTimeSeconds>600</TotalTimeSeconds>` +
+    `<DistanceMeters>1800</DistanceMeters><Track>${points}</Track></Lap></Activity></Activities></TrainingCenterDatabase>`;
+}
+
+/** Row of another athlete on the Explore page, reloading until their profile has arrived. */
+async function athleteRow(page: Page, name: string, secs = 120) {
+  const deadline = Date.now() + secs * 1000;
+  for (;;) {
+    await gotoNav(page, 'Explore');
+    const row = page.getByTestId('explore-profile').filter({ hasText: name });
+    try {
+      await row.first().waitFor({ timeout: 5_000 });
+      return row.first();
+    } catch {
+      if (Date.now() > deadline) throw new Error(`athlete "${name}" not listed in Explore after ${secs} s`);
+      await page.reload();
+    }
+  }
+}
+
+/** The community feed has loaded and holds no activity at all (not merely "not loaded yet"). */
+async function expectEmptyCommunityFeed(page: Page): Promise<void> {
+  await gotoNav(page, 'Home');
+  await page.getByTestId('feed-scope-community').click();
+  await page.getByRole('heading', { name: 'No matching activities found' }).waitFor({ timeout: 30_000 });
+  const cards = await page.getByTestId('feed-card').count();
+  if (cards !== 0) throw new Error(`${cards} cards still in the community feed`);
+}
+
+async function undoHidden(page: Page, name: string, action: 'Unmute' | 'Unblock'): Promise<void> {
+  await openSettings(page);
+  const row = page.getByTestId('hidden-athlete').filter({ hasText: name });
+  await row.getByRole('button', { name: `${action} ${name}` }).click({ timeout: 30_000 });
+  await row.waitFor({ state: 'detached', timeout: 15_000 });
+}
+
 async function main(): Promise<number> {
   const require = createRequire(import.meta.url);
   const { chromium } = require(PW_MODULE) as PlaywrightModule;
@@ -349,6 +398,120 @@ async function main(): Promise<number> {
         }
       });
     }
+    // ---- Training, mute and block with real conductors ----
+    const trainingTitle = `E2E training ${Date.now().toString(36)}`;
+    currentPage = alice;
+    await step('alice imports a heart-rate run; training shows its calendar day, load and zones after a reload', async () => {
+      const file = path.join(OUT, 'heart-rate-run.tcx');
+      fs.writeFileSync(file, heartRateRunTcx(170));
+      await alice.getByRole('button', { name: /Import Activity/ }).first().click();
+      await alice.getByTestId('import-file-input').setInputFiles(file);
+      await alice.locator('#import-title').fill(trainingTitle, { timeout: 30_000 });
+      await alice.getByRole('button', { name: 'Save Imported Activity' }).click();
+      await alice.locator('#import-title').waitFor({ state: 'detached', timeout: 60_000 });
+
+      await gotoNav(alice, 'Training');
+      await alice.locator('#training-maxHeartRateBpm').fill('200', { timeout: 60_000 });
+      await alice.locator('form').filter({ hasText: 'Maximum heart rate' }).getByRole('button', { name: 'Save' }).click();
+      const calendarRow = alice.locator('[aria-labelledby="training-calendar-heading"] li').filter({ hasText: trainingTitle });
+      const loadPoints = async (): Promise<number> => {
+        await calendarRow.filter({ hasText: /Load\s*\d+/ }).waitFor({ timeout: 60_000 });
+        return Number(/Load\s*(\d+)/.exec((await calendarRow.textContent()) ?? '')?.[1]);
+      };
+      const before = await loadPoints();
+      // Ten minutes at about threshold: 100 points is an hour at threshold, so roughly 17.
+      if (before < 10 || before > 25) throw new Error(`implausible training load ${before}`);
+
+      // A reload reads the activity from the conductor and the track and settings from the vault.
+      await alice.reload();
+      await waitConnected(alice);
+      await gotoNav(alice, 'Training');
+      const after = await loadPoints();
+      if (after !== before) throw new Error(`load changed from ${before} to ${after} after a reload`);
+      // 170 of 200 bpm is 85%, which is the threshold zone (80-90%).
+      const zone = (await alice.locator('tr').filter({ hasText: 'Z4 Threshold' }).first().textContent()) ?? '';
+      if (!zone.includes('100%')) throw new Error(`threshold zone row is "${zone}"`);
+      return `load ${after}, all time in Z4`;
+    });
+
+    currentPage = bob;
+    await step('bob does not see alice\'s private training run', async () => {
+      await bob.reload();
+      await cardFor(bob, marker, 'community', 60); // The feed has loaded once her public activity shows.
+      if ((await bob.getByTestId('feed-card').filter({ hasText: trainingTitle }).count()) !== 0) {
+        throw new Error('private training run is in bob\'s feed');
+      }
+    });
+
+    await step('bob mutes alice: her activity leaves his feed, also after a reload, and returns when unmuted', async () => {
+      const card = await cardFor(bob, marker, 'community', 60);
+      await card.getByTestId('athlete-actions').first().click();
+      await card.getByTestId('athlete-mute').click();
+      await expectEmptyCommunityFeed(bob);
+      await bob.reload();
+      await waitConnected(bob);
+      await expectEmptyCommunityFeed(bob);
+      const row = await athleteRow(bob, 'Alice E2E', 30);
+      await row.filter({ hasText: 'Muted' }).waitFor({ timeout: 15_000 });
+      await undoHidden(bob, 'Alice E2E', 'Unmute');
+      await cardFor(bob, marker, 'community', 60);
+    });
+
+    currentPage = alice;
+    const followsBob = async (): Promise<string | null> => {
+      const button = (await athleteRow(alice, 'Bob E2E')).getByTestId('follow-button');
+      await alice.waitForTimeout(2_000); // The follow state arrives after the row.
+      return button.getAttribute('aria-pressed');
+    };
+    await step('alice follows bob, then blocks him: his comment, kudos and profile disappear for her', async () => {
+      await (await athleteRow(alice, 'Bob E2E')).getByTestId('follow-button').click();
+      await alice.locator('[data-testid="follow-button"][aria-pressed="true"]').waitFor({ timeout: 60_000 });
+      await alice.reload();
+      await waitConnected(alice);
+      if ((await followsBob()) !== 'true') throw new Error('follow was not saved');
+
+      const row = await athleteRow(alice, 'Bob E2E');
+      await row.getByTestId('athlete-actions').click();
+      await row.getByTestId('athlete-block').click();
+      await alice.getByTestId('block-limits').waitFor({ timeout: 5_000 });
+      await alice.getByTestId('block-athlete-confirm').click();
+      await alice.getByTestId('block-athlete-dialog').waitFor({ state: 'detached', timeout: 60_000 });
+      // The dialog closes before the unfollow is written; this message follows it.
+      await alice.locator('text=/^Blocked Bob E2E\\. You can undo/').waitFor({ timeout: 30_000 });
+
+      await alice.reload();
+      await waitConnected(alice);
+      const card = await cardFor(alice, marker, 'mine', 60);
+      const kudos = (await card.getByTestId('kudos-button').getAttribute('aria-label')) ?? '';
+      if (!kudos.endsWith('(0)')) throw new Error(`blocked kudos still counted: "${kudos}"`);
+      await card.getByTestId('comments-toggle').click();
+      await card.locator('p').filter({ hasText: 'Comments from athletes you blocked are hidden.' }).waitFor({ timeout: 30_000 });
+      if ((await card.locator('li').filter({ hasText: comment }).count()) !== 0) throw new Error('blocked comment still shown');
+      await gotoNav(alice, 'Explore');
+      await alice.getByTestId('explore-athletes').filter({ hasText: 'No other athlete profiles' }).waitFor({ timeout: 30_000 });
+    });
+
+    currentPage = bob;
+    await step('the block stays on alice\'s device: bob still sees her activity, his kudos and his comment', async () => {
+      await bob.reload();
+      const card = await cardFor(bob, marker, 'community', 60);
+      const kudos = (await card.getByTestId('kudos-button').getAttribute('aria-label')) ?? '';
+      if (!kudos.endsWith('(1)')) throw new Error(`bob sees "${kudos}"`);
+      await card.getByTestId('comments-toggle').click();
+      await card.locator('li').filter({ hasText: comment }).waitFor({ timeout: 30_000 });
+    });
+
+    currentPage = alice;
+    await step('alice unblocks bob: his kudos and profile return, and the block had ended her follow', async () => {
+      await undoHidden(alice, 'Bob E2E', 'Unblock');
+      await alice.reload();
+      await waitConnected(alice);
+      const card = await cardFor(alice, marker, 'mine', 60);
+      const kudos = (await card.getByTestId('kudos-button').getAttribute('aria-label')) ?? '';
+      if (!kudos.endsWith('(1)')) throw new Error(`kudos did not return: "${kudos}"`);
+      if ((await followsBob()) !== 'false') throw new Error('alice still follows bob after blocking him');
+    });
+
     const backupFile = path.join(OUT, 'alice-backup.json');
     await step('alice exports a backup; bob (a different identity) restores it as private', async () => {
       await gotoNav(alice, 'Data Vault');
@@ -368,6 +531,8 @@ async function main(): Promise<number> {
       await save('Save without password', backupFile);
       const backup = JSON.parse(fs.readFileSync(backupFile, 'utf8'));
       if (backup.profile?.entry?.displayName !== 'Alice E2E') throw new Error('profile missing from the export');
+      // Only the public activity: the vault counts checked below are for one restored activity.
+      backup.activities = backup.activities.filter((a: { record: { entry: { title: string } } }) => a.record.entry.title === marker);
       // The activity was logged by hand, so give the backup a raw track and a zone to restore.
       const t0 = Date.now();
       backup.activities[0].telemetry = {

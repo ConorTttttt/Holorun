@@ -106,7 +106,8 @@ can be hidden in v1; users are told that "private" means *content* privacy.
   single-use token that expires after 30 s. Another app on the phone can reach the port but has no
   token.
 - **Signing stays native.** The page asks `sign_zome_call` to sign; Rust refuses any function that
-  is not in `UI_CALLABLE_FUNCTIONS` and signs with the agent key in Lair. The page never holds a
+  is not in `UI_CALLABLE_FUNCTIONS` (main network) or `SHARING_CALLABLE_FUNCTIONS` (sharing network),
+  picks the network itself, and signs with the agent key in Lair. The page never holds a
   signing key or capability secret, and no grants are written to the source chain. Script injected
   into the page can still call the UI functions while the app is open (as in the browser).
 - **Keystore secret.** 32 random bytes, encrypted with an AES-256-GCM key that the Android Keystore
